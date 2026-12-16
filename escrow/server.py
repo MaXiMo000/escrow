@@ -44,7 +44,7 @@ from .state import load_state, record_ping, save_state
 
 POST_ONLY = ("pings are POST only, with the token in an `Authorization: Bearer` header: "
              "curl -fsS -X POST -H \"Authorization: Bearer $ESCROW_TOKEN\" <url>")
-TOKEN_IN_URL = ("the token belongs in an `Authorization: Bearer` header, not the URL, where "
+URL_WARNING = ("the token belongs in an `Authorization: Bearer` header, not the URL, where "
                 "proxies and logs keep it; `?token=` on pings is deprecated and will be refused "
                 "in a later release")
 
@@ -323,10 +323,10 @@ def make_handler(watcher: Watcher, token: str | None):
                 watcher.ping(name, ok=ok, exit_code=exit_code)
                 reply = {"job": name, "recorded": "ok" if ok else "fail"}
                 if "token" in query:
-                    reply["warning"] = TOKEN_IN_URL
+                    reply["warning"] = URL_WARNING
                     if name not in warned:
                         warned.add(name)
-                        watcher.log(f"escrow: '{name}' sent its token in the URL; {TOKEN_IN_URL}")
+                        watcher.log(f"escrow: '{name}' sent its token in the URL; {URL_WARNING}")
                 return self._reply(200, reply)
             return self._reply(404, {"error": "not found"})
 
