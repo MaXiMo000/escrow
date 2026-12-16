@@ -208,6 +208,12 @@ the workflow. Set `GITHUB_TOKEN` for private repositories or more than a
 few repos an hour; `--grace` (default `1h`) absorbs GitHub starting
 scheduled runs late.
 
+The latest scheduled run counts as failing when it ended any way but
+success: failed, timed out, failed to start, cancelled, or waiting for an
+approval. A run GitHub marked skipped (the workflow's own `if:` conditions
+chose to do nothing) or one still in progress counts as having run; the
+`--json` report carries each run's `conclusion`.
+
 `--org NAME` checks every live repository of an organization or user
 (archived repos and forks are skipped: schedules never run there), eight at
 a time. A workflow added less than one schedule ago reads as waiting for its

@@ -69,6 +69,22 @@ class TestCheckRepo(unittest.TestCase):
         self.assertEqual(self.status(runs=[run(2 * H, "failure")]), FAILED)
         self.assertEqual(self.status(runs=[]), NEVER_SEEN)
 
+    def test_every_conclusion_but_success_is_failing(self):
+        for conclusion, said in [("failure", "failed"), ("timed_out", "timed out"),
+                                 ("startup_failure", "failed to start"), ("cancelled", "was cancelled"),
+                                 ("action_required", "is waiting for approval"), ("stale", "ended stale")]:
+            with self.subTest(conclusion=conclusion):
+                r = check_repo("o/r", NOW, H, get=fake_api(runs=[run(2 * H, conclusion)]))[0]
+                self.assertEqual((r["status"], r["conclusion"]), (FAILED, conclusion))
+                self.assertTrue(r["detail"].endswith(f"2h ago and {said}"), r["detail"])
+
+    def test_skipped_and_still_running_count_as_ran(self):
+        for conclusion in ("success", "skipped", "neutral", None):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.status(runs=[run(2 * H, conclusion)]), OK)
+        r = check_repo("o/r", NOW, H, get=fake_api(runs=[run(2 * H, None)]))[0]
+        self.assertIn("started on schedule 2h ago and is still running", r["detail"])
+
     def test_a_workflow_newer_than_its_schedule_is_waiting_not_missing(self):
         # Seen live: a weekly workflow added three days ago read as "never run".
         fresh = (NOW - 3 * 24 * H).isoformat().replace("+00:00", "Z")
