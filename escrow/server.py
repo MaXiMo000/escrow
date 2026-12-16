@@ -45,8 +45,8 @@ from .state import load_state, record_ping, save_state
 POST_ONLY = ("pings are POST only, with the token in an `Authorization: Bearer` header: "
              "curl -fsS -X POST -H \"Authorization: Bearer $ESCROW_TOKEN\" <url>")
 URL_WARNING = ("the token belongs in an `Authorization: Bearer` header, not the URL, where "
-                "proxies and logs keep it; `?token=` on pings is deprecated and will be refused "
-                "in a later release")
+               "proxies and logs keep it; `?token=` on pings is deprecated and will be refused "
+               "in a later release")
 
 # After the webhook refuses an alert, the next try waits this long, doubling
 # up to the cap, until one gets through.
