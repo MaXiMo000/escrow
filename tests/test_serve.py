@@ -142,9 +142,20 @@ class TestWatcher(Base):
 
 
 class TestSupervision(Base):
+    def setUp(self):
+        super().setUp()
+        self.running = []
+
+    def tearDown(self):
+        # Stop every watcher before its files are removed.
+        for stop, watcher in self.running:
+            stop.set()
+            watcher.thread.join(5)
+        super().tearDown()
+
     def start(self, watcher):
         stop = threading.Event()
-        self.addCleanup(stop.set)
+        self.running.append((stop, watcher))
         watcher.start(stop)
         return stop
 
@@ -177,6 +188,17 @@ class TestSupervision(Base):
         w.start(stop)                 # what the server's supervisor calls twice a second
         wait_for(lambda: w.checked_at is not None)
         self.assertIsNone(w.problem())
+
+    def test_queued_alerts_are_delivered_even_while_checks_fail(self):
+        clock = Clock()
+        with webhook_receiver(refuse_first=1) as (url, received):
+            w = Watcher(self.jobs, self.state, url, clock=clock, log=lambda m: None)
+            w.check()                     # both jobs never seen; the first send is refused
+            pathlib.Path(self.state).write_text('{"backup": {"last_seen": "yesterday"}}')
+            clock.now += 60
+            w.check()                     # the check fails, and the queue still goes out
+        self.assertIn("checks are failing", w.problem())
+        self.assertEqual([a["job"] for a in received], ["backup", "report"])
 
     def test_a_stalled_check_is_reported(self):
         clock = Clock()
@@ -356,6 +378,9 @@ class TestLocal(Base):
                     contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
                 code = main(["serve", str(self.dir / "escrow.yaml"), "--state", self.state,
                              "--host", "0.0.0.0", "--port", "0"])
+        for thread in threading.enumerate():  # let the watcher finish before its files go
+            if thread.name == "escrow-watcher":
+                thread.join(5)
         self.assertEqual(code, 0)
         self.assertEqual({a["job"] for a in received}, {"backup", "report"})
         self.assertIn("alerting a webhook at 127.0.0.1", printed.getvalue())

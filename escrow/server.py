@@ -123,22 +123,25 @@ class Watcher:
 
     def tick(self) -> list[dict]:
         """Evaluate every job, queue an alert for each one whose status
-        changed since the last tick, then deliver the queue. On the first
-        tick anything not ok alerts, so a job that was already broken when
-        the server first started isn't missed."""
+        changed since the last tick, then deliver the queue, which goes out
+        even if evaluating fails. On the first tick anything not ok alerts,
+        so a job that was already broken when the server first started isn't
+        missed."""
         now = self.clock()
-        results = self.results()
         changed = []
-        for r in results:
-            prev = self.last_status.get(r["name"])
-            if r["status"] != prev and not (prev is None and r["status"] == OK):
-                changed.append((r, prev))
-                self.log(f"escrow: {r['name']}: {prev or 'start'} -> {r['status']} ({r['detail']})")
-        self.last_status = {r["name"]: r["status"] for r in results}
-        if self.webhook:
-            self.queue = self.queue + [{"job": r["name"], "status": r["status"], "previous": prev,
-                                        "detail": r["detail"], "at": now} for r, prev in changed]
-            if self._deliver(now) or changed:
+        try:
+            results = self.results()
+            for r in results:
+                prev = self.last_status.get(r["name"])
+                if r["status"] != prev and not (prev is None and r["status"] == OK):
+                    changed.append((r, prev))
+                    self.log(f"escrow: {r['name']}: {prev or 'start'} -> {r['status']} ({r['detail']})")
+            self.last_status = {r["name"]: r["status"] for r in results}
+            if self.webhook:
+                self.queue = self.queue + [{"job": r["name"], "status": r["status"], "previous": prev,
+                                            "detail": r["detail"], "at": now} for r, prev in changed]
+        finally:
+            if self.webhook and (self._deliver(now) or changed):
                 save_state(self.outbox, {"last_status": self.last_status, "queue": self.queue,
                                          "failures": self.failures, "retry_at": self.retry_at})
         return [r for r, _ in changed]
