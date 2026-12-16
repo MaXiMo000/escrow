@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import __version__
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, check_jobs
 from .config import ConfigError, load_config
 from .duration import DurationError, parse_duration
@@ -209,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         argv, cmd = argv[:split], argv[split + 1:]
 
     parser = argparse.ArgumentParser(prog="escrow")
+    parser.add_argument("--version", action="version", version=f"escrow {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def remote_opts(p):

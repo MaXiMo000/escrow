@@ -75,6 +75,13 @@ class TestCli(unittest.TestCase):
             main(["check", str(self.config), "--state", str(self.state)])
         self.assertIn("escrow:", str(ctx.exception))
 
+    def test_version(self):
+        import escrow
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
+        self.assertEqual((ctx.exception.code, out.getvalue()), (0, f"escrow {escrow.__version__}\n"))
+
     def test_json_flag_prints_the_full_report(self):
         self.config.write_text("jobs:\n  - name: x\n    interval: 1h\n")
         main(["ping", "x", "--state", str(self.state)])
