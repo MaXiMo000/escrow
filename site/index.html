@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>escrow — find the scheduled jobs that went quiet</title>
+<meta name="description" content="escrow finds scheduled jobs that stopped running and told no one: GitHub Actions schedules, including the ones GitHub switched off, Kubernetes CronJobs, and your own cron jobs.">
+<meta property="og:title" content="escrow">
+<meta property="og:description" content="A job that fails gets noticed. One that silently stops running produces nothing at all. escrow checks for the silence.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#08090C">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* House palette, shared with the portfolio. This project's accent is a
+     signal amber: the colour of a warning that is not yet a failure. */
+  --void:#08090C; --chalk:#EDECE8; --alloy:#98A3B1;
+  --amber:#F2B33D; --red:#FF6B57; --beam:#86E9DE;
+  --hair:rgba(255,255,255,.07); --hair-hi:rgba(255,255,255,.14);
+  --panel:#0E1015;
+  --stamp:'Archivo',system-ui,sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+body{margin:0;background:var(--void);color:var(--chalk);font-family:var(--stamp);
+  font-variation-settings:'wdth' 100,'wght' 400;font-size:17px;line-height:1.62;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1140px;margin:0 auto;padding:0 28px}
+h1,h2,h3{margin:0;font-variation-settings:'wdth' 118,'wght' 800;letter-spacing:-.025em;line-height:1.04}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--amber);outline-offset:3px}
+code{font-family:var(--mono);font-size:.86em}
+.stamp{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--alloy)}
+
+/* masthead */
+.mast{display:flex;justify-content:space-between;align-items:center;padding:24px 0;border-bottom:1px solid var(--hair)}
+.mark{display:flex;gap:11px;align-items:center;font-variation-settings:'wdth' 118,'wght' 800;font-size:19px}
+.mark i{width:12px;height:12px;border:2px solid var(--amber);border-radius:50%;display:block}
+.mast nav{display:flex;gap:24px}
+.mast nav a{text-decoration:none;font-size:14px;color:var(--alloy);border-bottom:1px solid transparent;padding-bottom:2px}
+.mast nav a:hover{color:var(--chalk);border-color:var(--amber)}
+
+/* hero */
+.hero{display:grid;grid-template-columns:1.15fr .85fr;gap:52px;align-items:center;padding:78px 0 64px}
+.hero h1{font-size:clamp(38px,5vw,64px)}
+.hero h1 em{font-style:normal;color:var(--amber)}
+.lede{font-size:19px;max-width:46ch;margin:26px 0 0;color:#C8CDD4}
+.cta{display:flex;gap:13px;flex-wrap:wrap;margin-top:32px}
+.btn{display:inline-flex;align-items:center;padding:13px 22px;text-decoration:none;font-size:14px;
+  font-variation-settings:'wdth' 100,'wght' 700;letter-spacing:.02em;background:var(--amber);color:var(--void);
+  border:1px solid var(--amber);transition:transform .15s,filter .15s}
+.btn:hover{transform:translateY(-2px);filter:brightness(1.08)}
+.btn.ghost{background:transparent;color:var(--chalk);border-color:var(--hair-hi)}
+.btn.ghost:hover{background:rgba(255,255,255,.06)}
+
+/* terminal card */
+.term{background:var(--panel);border:1px solid var(--hair-hi);box-shadow:0 24px 60px rgba(0,0,0,.5);min-width:0}
+.term .bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:10px 14px;border-bottom:1px solid var(--hair)}
+.out{padding:16px 14px 18px;font-family:var(--mono);font-size:12.5px;line-height:1.7;color:#C8CDD4}
+.out > span{display:block;padding-left:5ch;text-indent:-5ch;overflow-wrap:anywhere}
+.out > span.gap{margin-top:1.7em}
+.ok{color:var(--beam)} .bad{color:var(--red)} .warn{color:var(--amber)} .dim{color:var(--alloy)}
+
+/* sections */
+section{padding:72px 0;border-top:1px solid var(--hair)}
+.head{max-width:64ch;margin-bottom:34px}
+.head h2{font-size:clamp(26px,3.4vw,40px)}
+.head p{color:var(--alloy);margin:14px 0 0}
+
+/* the silence, drawn */
+.beats{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:26px 0 8px}
+.beats span{width:14px;height:34px;background:var(--beam);display:block}
+.beats span.miss{background:transparent;border:1px dashed var(--alloy)}
+.beats b{font-family:var(--mono);font-weight:600;font-size:12px;color:var(--amber);padding:0 6px;letter-spacing:.08em}
+.beats-note{color:var(--alloy);font-size:15px;max-width:70ch;margin:8px 0 34px}
+
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:13px 14px;border-bottom:1px solid var(--hair);vertical-align:top}
+th{font-family:var(--mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--alloy);font-weight:600}
+td.why{font-family:var(--mono);font-size:13px;color:var(--alloy)}
+
+/* three checks */
+.checks{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.check{border:1px solid var(--hair);padding:22px;background:var(--panel)}
+.check h3{font-size:19px;margin:10px 0 8px;font-variation-settings:'wdth' 112,'wght' 700;letter-spacing:-.01em}
+.check p{margin:0 0 14px;color:var(--alloy);font-size:15px}
+.check pre,.find pre{margin:0;background:var(--void);border:1px solid var(--hair);padding:10px 12px;
+  white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px;color:#C8CDD4}
+
+/* findings */
+.finds{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+.find{background:var(--panel);border:1px solid var(--hair);padding:22px;min-width:0}
+.find .stamp{color:var(--amber)}
+.find h3{margin:10px 0 8px;font-size:18px;font-variation-settings:'wdth' 112,'wght' 700;letter-spacing:-.01em;line-height:1.25}
+.find p{margin:0 0 12px;color:var(--alloy);font-size:15px}
+.find .big{font-size:44px;font-variation-settings:'wdth' 118,'wght' 800;color:var(--amber);line-height:1;margin:14px 0 6px}
+
+/* use */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+.two > div{min-width:0}
+pre.block{background:var(--panel);border:1px solid var(--hair);padding:20px;overflow-x:auto;
+  font-family:var(--mono);font-size:13px;line-height:1.7;margin:10px 0 0}
+pre.block .c{color:var(--alloy)}
+.note{color:var(--alloy);font-size:15px;margin-top:16px}
+
+/* never */
+.never{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.never div{border:1px solid var(--hair);padding:16px 18px;font-size:15px;color:var(--alloy)}
+.never b{color:var(--chalk);font-variation-settings:'wdth' 112,'wght' 700;display:block;margin-bottom:3px}
+
+footer{padding:52px 0 70px;border-top:1px solid var(--hair);color:var(--alloy);font-size:14px}
+footer a{color:var(--chalk)}
+
+@media (max-width:960px){
+  .hero{grid-template-columns:1fr;gap:40px;padding:54px 0 44px}
+  .checks,.two{grid-template-columns:1fr}
+  .mast nav{display:none}
+}
+@media (max-width:520px){
+  .wrap{padding:0 18px}
+  th,td{padding:11px 8px}
+  .lede{font-size:17px}
+  .beats{gap:6px}
+  .beats span{width:11px}
+  .beats span.x{display:none}
+  .beats b{padding:0 3px}
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="mast">
+    <div class="mark"><i aria-hidden="true"></i> escrow</div>
+    <nav aria-label="Sections">
+      <a href="#problem">The problem</a>
+      <a href="#checks">What it checks</a>
+      <a href="#found">What it found</a>
+      <a href="#use">Use it</a>
+      <a href="https://github.com/MaXiMo000/escrow">GitHub</a>
+    </nav>
+  </header>
+</div>
+
+<main>
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <div class="stamp">Silent schedule detection</div>
+      <h1>Your scheduled jobs stopped. <em>Nothing</em> said so.</h1>
+      <p class="lede">
+        escrow finds the schedules that went quiet: GitHub Actions workflows,
+        including the ones GitHub switched off; Kubernetes CronJobs whose every
+        Job fails; and your own cron jobs. For GitHub and Kubernetes there is
+        nothing to install or configure.
+      </p>
+      <div class="cta">
+        <a class="btn" href="#use">One command</a>
+        <a class="btn ghost" href="https://github.com/MaXiMo000/escrow">Read the source</a>
+      </div>
+      <p class="stamp" style="margin-top:30px">Silence is a status, not the absence of one</p>
+    </div>
+
+    <figure class="term" style="margin:0" aria-label="Real output of escrow gha --org pallets">
+      <div class="bar"><span class="stamp">terminal</span><span class="stamp">real output · 16 Dec 2026 · trimmed</span></div>
+      <div class="out">
+        <span><span class="dim">$</span> escrow gha --org pallets</span>
+        <span><span class="ok">[OK]</span> pallets/flask: 'Lock inactive closed issues (lock.yaml)' ran on schedule 9h ago, within its 1d schedule</span>
+        <span><span class="bad">[XX]</span> pallets/jinja: 'Lock inactive closed issues (lock.yaml)' ran on schedule 9h ago and failed</span>
+        <span><span class="bad">[XX]</span> pallets/itsdangerous: 'Lock inactive closed issues (lock.yaml)' ran on schedule 8h ago and failed</span>
+        <span><span class="ok">[OK]</span> pallets/click: 'Nightly tests (nightly.yaml)' ran on schedule 3h ago, within its 1d schedule</span>
+        <span><span class="warn">[--]</span> pallets/pallets-sphinx-themes: 'Lock inactive closed issues (lock.yaml)' was disabled by GitHub after 60 days without repository activity -- its schedule no longer runs, and nothing said so</span>
+        <span class="dim">...</span>
+        <span class="gap">5/8 scheduled workflow(s) ok, <span class="warn">3 need attention</span></span>
+      </div>
+    </figure>
+  </div>
+</div>
+
+<section id="problem">
+  <div class="wrap">
+    <div class="head">
+      <h2>A failure makes noise. A schedule that stopped makes none.</h2>
+      <p>
+        Monitoring watches for errors. A job that never runs raises no error, writes
+        no log line and returns no exit code, so “no alert” and “everything is fine”
+        look the same. escrow compares what should have run with what did.
+      </p>
+    </div>
+    <div class="beats" role="img" aria-label="Daily runs, then a stretch of expected runs that never happened">
+      <span class="x"></span><span class="x"></span><span class="x"></span><span></span><span></span><span></span><span></span>
+      <b>LAST RUN</b>
+      <span class="miss"></span><span class="miss"></span><span class="miss"></span><span class="miss"></span>
+      <span class="miss x"></span><span class="miss x"></span><span class="miss x"></span>
+      <b>STILL QUIET</b>
+    </div>
+    <p class="beats-note">
+      Every missing run after the last one is invisible to anything that waits for a
+      failure. escrow works out, from each job's own schedule, the longest gap it
+      should ever leave, and reports the job the moment it is past it.
+    </p>
+    <table>
+      <thead><tr><th scope="col">What stopped</th><th scope="col">Why nothing noticed</th></tr></thead>
+      <tbody>
+        <tr><td>GitHub disabled a public repository's schedule after 60 days without activity</td><td class="why">no run, so no failed run</td></tr>
+        <tr><td>A CronJob kept firing, and every one of its Jobs failed</td><td class="why">the CronJob itself never errors</td></tr>
+        <tr><td>A scheduled run timed out, was cancelled or never started</td><td class="why">it did not end in “failure”</td></tr>
+        <tr><td>A cron entry was lost in a deploy</td><td class="why">no process, no exit code</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="checks">
+  <div class="wrap">
+    <div class="head">
+      <h2>Three checks, two with nothing to set up.</h2>
+      <p>Each one reads a schedule, works out when it should last have run, and says what it found: ok, overdue, failed, never seen, or disabled.</p>
+    </div>
+    <div class="checks">
+      <div class="check">
+        <div class="stamp">GitHub Actions</div>
+        <h3>Every scheduled workflow of an org</h3>
+        <p>Reads each workflow's own <code>cron:</code> lines and its latest scheduled run through the Actions API. Catches GitHub's 60-day auto-disable, failing runs and missed ones.</p>
+        <pre>escrow gha --org your-org</pre>
+      </div>
+      <div class="check">
+        <div class="stamp">Kubernetes</div>
+        <h3>CronJobs that fire and fail</h3>
+        <p>Compares when each CronJob was last scheduled with when it last succeeded, read in its own <code>spec.timeZone</code>. Suspended jobs are listed, not failed.</p>
+        <pre>escrow k8s</pre>
+      </div>
+      <div class="check">
+        <div class="stamp">Your own cron jobs</div>
+        <h3>Declared jobs that stopped pinging</h3>
+        <p>Declare each job's interval or cron line in <code>escrow.yaml</code>, wrap it with <code>escrow run</code>, and check them all on a schedule, or over HTTP with <code>escrow serve</code>.</p>
+        <pre>escrow check escrow.yaml</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="found">
+  <div class="wrap">
+    <div class="head">
+      <h2>Measured, not assumed.</h2>
+      <p>Each of these was run or reproduced, and each changed escrow.</p>
+    </div>
+    <div class="finds">
+
+      <div class="find">
+        <div class="stamp">100 most-starred repos · 16 Dec 2026</div>
+        <div class="big">24 of 57</div>
+        <h3>repositories with schedules had one that needed attention</h3>
+        <p>57 of the 100 most-starred repositories on GitHub run scheduled workflows, 247 of them.
+        In 24, at least one had failed, never run on schedule, or gone quiet: one weekly job
+        had last run on schedule 51 days earlier.</p>
+<pre>failed 38 · cancelled 5
+failed to start 2 · never ran 3
+overdue 1</pre>
+      </div>
+
+      <div class="find">
+        <div class="stamp">escrow 0.6 · fixed in 0.7</div>
+        <h3>“Failed to start” used to count as fine</h3>
+        <p>Only a <code>failure</code> conclusion was reported, so a scheduled run that timed out,
+        was cancelled or never started read as ok. In the scan above, 7 of the 45 failing
+        schedules ended that way. Every conclusion but success now fails.</p>
+<pre>conclusion: startup_failure  <span class="bad">failed to start</span></pre>
+      </div>
+
+      <div class="find">
+        <div class="stamp">Alert delivery · reproduced</div>
+        <h3>A refused alert was gone for good</h3>
+        <p>The new status was recorded before its alert was sent, so one refused request lost the
+        alert and the job stayed overdue in silence. Alerts now wait in an outbox on disk, retried
+        from 30 s doubling to 5 min, across restarts.</p>
+<pre>webhook failed (HTTP 503 Service Unavailable);
+2 alert(s) queued, next try in 30s</pre>
+      </div>
+
+      <div class="find">
+        <div class="stamp">Daylight saving · Kubernetes</div>
+        <h3>02:30 does not exist in New York each March</h3>
+        <p>Kubernetes skips a CronJob run whose wall time a clock change removes. Read in UTC, that
+        skipped run made a healthy job look overdue for most of a day. Schedules are now read in
+        their <code>spec.timeZone</code>.</p>
+<pre>"30 2 * * *"  longest gap
+UTC 24h · New York 47h</pre>
+      </div>
+
+      <div class="find">
+        <div class="stamp">Concurrency · reproduced</div>
+        <h3>Two jobs, one minute, one lost ping</h3>
+        <p>Each ping read the state file and wrote it back with no lock. Four processes pinging 40
+        jobs each kept 40 of 160 pings; a lost ping later reads as a false “overdue”. Each ping now
+        holds a file lock.</p>
+<pre>no lock   40 of 160 kept
+locked   160 of 160 kept</pre>
+      </div>
+
+      <div class="find">
+        <div class="stamp">* * * * *</div>
+        <h3>A million datetimes, then 731 steps</h3>
+        <p>The longest gap a schedule allows was found by placing every run of two years. A day's runs
+        fall on the same minutes every day, so now only each day's first and last run are placed.</p>
+<pre>before  3.24 s · 128 MB peak
+after   0.002 s · 16 MB peak</pre>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section id="use">
+  <div class="wrap">
+    <div class="head">
+      <h2>Use it.</h2>
+      <p>Python 3.10 or newer, on Linux, macOS or Windows. The package is <code>escrow-evidence</code>; the command is <code>escrow</code>.</p>
+    </div>
+    <div class="two">
+      <div>
+        <p class="stamp">From a terminal</p>
+<pre class="block">pip install escrow-evidence
+escrow gha --org your-org
+escrow gha owner/repo --json
+kubectl get cronjobs -A -o json | escrow k8s --from -</pre>
+        <p class="note">Set <code>GITHUB_TOKEN</code> for private repositories or more than a few
+        repositories an hour. A repository it could not read is reported as such, never as fine.</p>
+      </div>
+      <div>
+        <p class="stamp">Every morning, as a GitHub Action</p>
+<pre class="block"><span class="c">on:</span>
+  <span class="c">schedule:</span>
+    - <span class="c">cron:</span> "23 6 * * *"
+<span class="c">permissions:</span>
+  <span class="c">actions:</span> read
+  <span class="c">contents:</span> read
+  <span class="c">issues:</span> write
+<span class="c">jobs:</span>
+  <span class="c">escrow:</span>
+    <span class="c">runs-on:</span> ubuntu-latest
+    <span class="c">steps:</span>
+      - <span class="c">uses:</span> MaXiMo000/escrow@v0.6.0
+        <span class="c">with:</span> { grace: 1h }</pre>
+        <p class="note">Keeps one issue listing the schedules that need attention, and closes it when
+        everything runs again.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="never">
+  <div class="wrap">
+    <div class="head"><h2>What it will never do.</h2></div>
+    <div class="never">
+      <div><b>Change what it checks</b><code>gha</code> and <code>k8s</code> only read. No workflow or CronJob is touched.</div>
+      <div><b>Call “could not look” fine</b>A repository it could not read is reported, and fails the run.</div>
+      <div><b>Print a secret</b>Tokens and webhook URLs come from the environment; output names only the webhook's host.</div>
+      <div><b>Need an account</b>No SaaS. Nothing leaves machines you own, except API calls to GitHub.</div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>
+      <strong>escrow</strong> — by <a href="https://github.com/MaXiMo000">Ritish Saini</a>. MIT licensed.
+      Part of one thesis: <a href="https://github.com/MaXiMo000/carabiner">carabiner</a> attacks your
+      defences to prove they fire, <a href="https://github.com/MaXiMo000/firedrill">firedrill</a> restores
+      your backups to prove they come back, and escrow watches your schedules to prove they still run.
+    </p>
+    <p class="stamp" style="margin-top:18px">Check that it happened. Do not trust that it is configured.</p>
+  </div>
+</footer>
+
+</body>
+</html>

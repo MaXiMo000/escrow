@@ -1,6 +1,7 @@
-"""Five-field cron expressions: when a schedule fires, and the most recent
-time it should have fired. Used by `escrow gha` for workflow schedules and
-by `check` for jobs declared with `schedule:` instead of `interval:`."""
+"""Five-field cron expressions: the longest a schedule leaves between runs,
+and the most recent time it should have fired. Used by `escrow gha` and
+`escrow k8s` for the schedules they find, and by `check` for jobs declared
+with `schedule:` instead of `interval:`."""
 from __future__ import annotations
 
 import datetime as dt
@@ -12,6 +13,8 @@ _NAMES = {
     4: {d: i for i, d in enumerate("sun mon tue wed thu fri sat".split())},
 }
 _RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
+# longest_gap looks at the two years from here.
+_START = dt.date(2025, 1, 1)
 
 
 class CronError(ValueError):
@@ -40,28 +43,55 @@ def _field(text: str, index: int) -> set[int]:
     return out
 
 
-def fire_times(expr: str, start: dt.datetime, days: int):
-    """Every minute `expr` fires in [start, start+days), in UTC -- the only
-    zone GitHub schedules run in."""
-    minute, hour, dom, month, dow, dom_any, dow_any = _parsed(expr)
-    for offset in range(days):
-        day = start + dt.timedelta(days=offset)
-        if not _day_matches(day, month, dom, dow, dom_any, dow_any):
-            continue
-        for h in sorted(hour):
-            for m in sorted(minute):
-                yield day.replace(hour=h, minute=m)
-
-
-def longest_gap(crons: list[str]) -> dt.timedelta:
-    """The longest a workflow should ever go between runs. Two years, so a
+def longest_gap(crons: list[str], tz: dt.tzinfo = dt.timezone.utc) -> dt.timedelta:
+    """The longest a schedule should ever go between runs. Two years, so a
     yearly schedule and February both get seen; several cron lines are one
-    schedule."""
-    start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
-    times = sorted({t for c in crons for t in fire_times(c, start, 731)})
-    if len(times) < 2:
+    schedule, read as wall time in `tz` (GitHub's are always UTC). A wall
+    time a clock change skips does not run, as in Kubernetes.
+
+    Worked out a day at a time: a day's runs fall on the same minutes
+    whichever day it is, so only its first and last run need placing (all
+    of them, on a day the clock changes between the two), and `* * * * *`
+    costs 731 steps rather than a million datetimes."""
+    lines = []
+    for expr in crons:
+        minute, hour, dom, month, dow, dom_any, dow_any = _parsed(expr)
+        lines.append((sorted(h * 60 + m for h in hour for m in minute),
+                      (month, dom, dow, dom_any, dow_any)))
+    day_runs: dict[tuple[int, ...], tuple[list[int], int]] = {}  # which lines fire -> minutes, widest gap
+    longest, runs, last = 0, 0, None  # in minutes from the start
+    for offset in range(731):
+        day = _START + dt.timedelta(days=offset)
+        firing = tuple(i for i, (_, days) in enumerate(lines) if _day_matches(day, *days))
+        if not firing:
+            continue
+        if firing not in day_runs:
+            minutes = sorted(set().union(*(lines[i][0] for i in firing)))
+            day_runs[firing] = minutes, max((b - a for a, b in itertools.pairwise(minutes)), default=0)
+        minutes, widest = day_runs[firing]
+        first, end, count = _instant(day, minutes[0], tz), _instant(day, minutes[-1], tz), len(minutes)
+        if first is None or end is None or end - first != minutes[-1] - minutes[0]:
+            placed = sorted({t for t in (_instant(day, m, tz) for m in minutes) if t is not None})
+            if not placed:
+                continue
+            first, end, count = placed[0], placed[-1], len(placed)
+            widest = max((b - a for a, b in itertools.pairwise(placed)), default=0)
+        if last is not None:
+            longest = max(longest, first - last)
+        longest, runs, last = max(longest, widest), runs + count, end
+    if runs < 2:
         raise CronError(f"{crons} fires fewer than twice in two years")
-    return max(b - a for a, b in itertools.pairwise(times))
+    return dt.timedelta(minutes=longest)
+
+
+def _instant(day: dt.date, minute: int, tz: dt.tzinfo) -> int | None:
+    """A day's wall-clock minute in `tz` as minutes from the start, in UTC;
+    None for a wall time that a clock change skips."""
+    wall = dt.datetime(day.year, day.month, day.day, minute // 60, minute % 60)
+    at = wall.replace(tzinfo=tz)
+    if at.astimezone(dt.timezone.utc).astimezone(tz).replace(tzinfo=None) != wall:
+        return None
+    return (day - _START).days * 1440 + minute - round(at.utcoffset().total_seconds() / 60)
 
 
 def _parsed(expr: str):

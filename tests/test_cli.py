@@ -60,9 +60,6 @@ class TestCli(unittest.TestCase):
         self.assertIn("[!!]", buf.getvalue())
 
     def test_state_path_that_is_a_directory_is_a_clean_error_on_ping(self):
-        """Found by testing an actual misconfigured --state: recording a
-        ping into a path that's a directory used to raise IsADirectoryError
-        straight out of main() as a traceback."""
         state_dir = self.dir / "a_directory"
         state_dir.mkdir()
         with self.assertRaises(SystemExit) as ctx:
@@ -74,6 +71,13 @@ class TestCli(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             main(["check", str(self.config), "--state", str(self.state)])
         self.assertIn("escrow:", str(ctx.exception))
+
+    def test_version(self):
+        import escrow
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
+        self.assertEqual((ctx.exception.code, out.getvalue()), (0, f"escrow {escrow.__version__}\n"))
 
     def test_json_flag_prints_the_full_report(self):
         self.config.write_text("jobs:\n  - name: x\n    interval: 1h\n")

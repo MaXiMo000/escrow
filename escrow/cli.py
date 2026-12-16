@@ -1,7 +1,7 @@
 """escrow ping <job> [--fail [--exit-code N]] [--state PATH | --url URL]
 escrow run <job> [--state PATH | --url URL] -- <command...>
 escrow check <config.yaml> [--state PATH] [--json]
-escrow serve <config.yaml> [--state PATH] [--host H] [--port P] [--token T] [--webhook URL]
+escrow serve <config.yaml> [--state PATH] [--host H] [--port P]   (ESCROW_TOKEN, ESCROW_WEBHOOK)
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import __version__
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, check_jobs
 from .config import ConfigError, load_config
 from .duration import DurationError, parse_duration
@@ -184,6 +185,10 @@ def _serve(args) -> int:
     except (ConfigError, DurationError) as exc:
         sys.exit(f"escrow: {exc}")
     token = args.token or os.environ.get("ESCROW_TOKEN")
+    webhook = (args.webhook or os.environ.get("ESCROW_WEBHOOK", "")).strip() or None
+    if webhook and not webhook.startswith(("https://", "http://")):
+        # Not echoed: a webhook URL is a credential.
+        sys.exit("escrow: the webhook must be an http(s) URL")
     try:
         loopback = ipaddress.ip_address(args.host).is_loopback
     except ValueError:
@@ -194,7 +199,7 @@ def _serve(args) -> int:
         sys.exit("escrow: refusing to listen beyond localhost without a token "
                  "(pass --token or set ESCROW_TOKEN)")
     return serve(jobs, args.state, host=args.host, port=args.port, token=token,
-                 webhook=args.webhook, check_every=every)
+                 webhook=webhook, check_every=every)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -205,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         argv, cmd = argv[:split], argv[split + 1:]
 
     parser = argparse.ArgumentParser(prog="escrow")
+    parser.add_argument("--version", action="version", version=f"escrow {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def remote_opts(p):
@@ -258,8 +264,10 @@ def main(argv: list[str] | None = None) -> int:
                          help=f"path to the state file (default: {DEFAULT_STATE})")
     serve_p.add_argument("--host", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
     serve_p.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
-    serve_p.add_argument("--token", help="require this token on every request (default: $ESCROW_TOKEN)")
-    serve_p.add_argument("--webhook", help="POST a JSON alert here whenever a job's status changes")
+    serve_p.add_argument("--token", help="require this token on every request (default: $ESCROW_TOKEN, "
+                                         "which keeps it out of the process list)")
+    serve_p.add_argument("--webhook", help="POST a JSON alert here whenever a job's status changes "
+                                           "(default: $ESCROW_WEBHOOK; the URL is a secret)")
     serve_p.add_argument("--check-every", default="1m", help="how often to evaluate jobs (default: 1m)")
     serve_p.set_defaults(func=_serve)
 

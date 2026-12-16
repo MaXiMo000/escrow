@@ -2,9 +2,9 @@
 # and alerts a webhook. Mount the config read-only and keep the state on a
 # volume so a restart doesn't forget when each job last pinged:
 #
-#   docker run -d -p 8765:8765 -e ESCROW_TOKEN=... \
+#   docker run -d -p 8765:8765 -e ESCROW_TOKEN=... -e ESCROW_WEBHOOK=https://... \
 #     -v ./escrow.yaml:/config/escrow.yaml:ro -v escrow-state:/data \
-#     ghcr.io/maximo000/escrow --webhook https://hooks.slack.com/services/...
+#     ghcr.io/maximo000/escrow
 #
 # It listens on 0.0.0.0 inside the container, so it refuses to start without
 # ESCROW_TOKEN: anyone who can reach the port could otherwise mark a dead job

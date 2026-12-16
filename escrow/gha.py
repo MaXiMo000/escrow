@@ -20,10 +20,16 @@ import urllib.request
 import yaml
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt
-from .cron import CronError, fire_times, longest_gap  # noqa: F401 - re-exported
+from .cron import CronError, longest_gap
 
 DISABLED = "disabled"
 API = "https://api.github.com"
+# A scheduled run that ended any other way did not do its job. `skipped`
+# means the workflow's own `if:` conditions chose to do nothing, and None
+# means the run has not finished yet.
+_RAN = {"success", "skipped", "neutral", None}
+_ENDED = {"failure": "failed", "timed_out": "timed out", "startup_failure": "failed to start",
+          "cancelled": "was cancelled", "action_required": "is waiting for approval"}
 
 def _get(path: str, raw: bool = False):
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -89,24 +95,27 @@ def check_repo(repo: str, now: dt.datetime, grace: dt.timedelta, get=_get) -> li
             continue
         started = dt.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         if now - started > allowed:
-            # The filtered runs list can lag: one pass over eight large repos
-            # saw django, vite and cpython "overdue" by days while their
-            # newest scheduled runs were hours old. Ask again, unfiltered,
-            # before calling anything silent.
+            # The event=schedule list can trail by days: ask again,
+            # unfiltered, before calling anything silent.
             recent = get(f"/repos/{repo}/actions/workflows/{wf['id']}/runs?per_page=30")
             for other in recent.get("workflow_runs") or []:
                 if other.get("event") == "schedule" and other["created_at"] > run["created_at"]:
                     run = other
             started = dt.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         age = now - started
-        base["last_run"] = run["created_at"]
+        conclusion = run.get("conclusion")
+        base.update(last_run=run["created_at"], conclusion=conclusion)
         if age > allowed:
             results.append({**base, "status": OVERDUE, "detail": (
                 f"'{name}' last ran on schedule {_fmt(age.total_seconds())} ago; "
                 f"'{'; '.join(crons)}' should never leave more than {_fmt(gap.total_seconds())}")})
-        elif run.get("conclusion") == "failure":
+        elif conclusion not in _RAN:
             results.append({**base, "status": FAILED, "detail": (
-                f"'{name}' ran on schedule {_fmt(age.total_seconds())} ago and failed")})
+                f"'{name}' ran on schedule {_fmt(age.total_seconds())} ago and "
+                f"{_ENDED.get(conclusion, f'ended {conclusion}')}")})
+        elif conclusion is None:
+            results.append({**base, "status": OK, "detail": (
+                f"'{name}' started on schedule {_fmt(age.total_seconds())} ago and is still running")})
         else:
             results.append({**base, "status": OK, "detail": (
                 f"'{name}' ran on schedule {_fmt(age.total_seconds())} ago, "

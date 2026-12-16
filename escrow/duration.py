@@ -1,12 +1,7 @@
 """Parse a human-friendly duration string ("26h", "8d", "45m", "2w") into
 seconds.
 
-Single unit only for v1 -- "1d12h" isn't supported; write "36h" instead.
-Combined-unit parsing is a real feature and not hard to add, but every
-config in escrow.yaml only ever needs "how long can this job go quiet
-before that's a problem," which a single unit answers just as well and
-without ambiguity about ordering (is "12h1d" valid? "1d 12h"?) that a
-combined format would have to define and test.
+One unit per duration: "36h", not "1d12h".
 """
 from __future__ import annotations
 
