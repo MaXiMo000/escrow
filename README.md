@@ -101,7 +101,8 @@ itself.
 
 ```bash
 export ESCROW_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe())")
-escrow serve escrow.yaml --host 0.0.0.0 --webhook https://hooks.slack.com/services/...
+export ESCROW_WEBHOOK=https://hooks.slack.com/services/...
+escrow serve escrow.yaml --host 0.0.0.0
 ```
 
 Jobs ping it with nothing but curl, as a POST with the token in a header:
@@ -130,9 +131,9 @@ In a container, with the config mounted read-only and the state on a volume
 so a restart doesn't forget when each job last pinged:
 
 ```bash
-docker run -d -p 8765:8765 -e ESCROW_TOKEN=... \
+docker run -d -p 8765:8765 -e ESCROW_TOKEN=... -e ESCROW_WEBHOOK=https://hooks.slack.com/services/... \
   -v ./escrow.yaml:/config/escrow.yaml:ro -v escrow-state:/data \
-  ghcr.io/maximo000/escrow --webhook https://hooks.slack.com/services/...
+  ghcr.io/maximo000/escrow
 ```
 
 It runs as a non-root user and refuses to start without `ESCROW_TOKEN`,
@@ -150,7 +151,7 @@ so it can never share a state file -- pings the same way:
 ```
 
 Whenever a job's status changes -- goes quiet, fails, never showed up,
-recovers -- escrow POSTs one JSON alert to `--webhook`. The payload
+recovers -- escrow POSTs one JSON alert to the webhook. The payload
 carries `text` (what Slack and Mattermost webhooks read) and `content`
 (Discord), plus `job`, `status`, `previous`, `detail` and `at` (when the
 change was seen, UTC) for anything else. Alerts fire on changes only, never

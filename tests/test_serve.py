@@ -11,6 +11,7 @@ import contextlib
 import http.server
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -194,7 +196,7 @@ class TestSupervision(Base):
             self.assertIsNone(w.problem())  # a short outage is not yet a problem
             clock.now += 120
             w.check()
-        self.assertRegex(w.problem(), r"^2 alert\(s\) not delivered for 4m: HTTP Error 503")
+        self.assertEqual(w.problem(), "2 alert(s) not delivered for 4m: HTTP 503 Service Unavailable")
 
 
 class TestHttp(Base):
@@ -340,6 +342,38 @@ class TestLocal(Base):
         self.assertEqual(code, 1)  # 'report' still never_seen
         state = json.loads(pathlib.Path(self.state).read_text())
         self.assertEqual(state["backup"]["last_status"], "ok")
+
+    def test_serve_takes_its_secrets_from_the_environment_and_never_prints_them(self):
+        with webhook_receiver() as (url, received):
+            def serve_until_alerted(server):
+                wait_for(lambda: len(received) == 2)
+                raise KeyboardInterrupt
+
+            env = {"ESCROW_WEBHOOK": f"{url}/T0/B0/hook-secret\n", "ESCROW_TOKEN": "token-secret"}
+            printed = io.StringIO()
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(http.server.ThreadingHTTPServer, "serve_forever", serve_until_alerted), \
+                    contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                code = main(["serve", str(self.dir / "escrow.yaml"), "--state", self.state,
+                             "--host", "0.0.0.0", "--port", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual({a["job"] for a in received}, {"backup", "report"})
+        self.assertIn("alerting a webhook at 127.0.0.1", printed.getvalue())
+        self.assertNotIn("secret", printed.getvalue())
+
+    def test_a_failed_delivery_never_logs_the_webhook_url(self):
+        logs = []
+        w = Watcher(self.jobs, self.state, "http://127.0.0.1:9/T0/B0/hook-secret", log=logs.append)
+        w.tick()
+        self.assertIn("webhook failed", "\n".join(logs))
+        self.assertNotIn("secret", "\n".join(logs) + str(w.problem()) + str(w.send_error))
+
+    def test_a_webhook_that_is_not_a_url_is_refused_without_echoing_it(self):
+        with mock.patch.dict(os.environ, {"ESCROW_WEBHOOK": "hooks.example.com/T0/B0/hook-secret"}), \
+                mock.patch("escrow.server.serve", return_value=0), self.assertRaises(SystemExit) as ctx:
+            main(["serve", str(self.dir / "escrow.yaml"), "--state", self.state])
+        self.assertIn("http(s)", str(ctx.exception))
+        self.assertNotIn("secret", str(ctx.exception))
 
     def test_serve_refuses_a_public_bind_without_a_token(self):
         with self.assertRaises(SystemExit) as ctx:

@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -64,11 +65,20 @@ def send_alert(webhook: str, alert: dict, now: float) -> None:
                        "status": alert["status"], "previous": alert["previous"],
                        "detail": alert["detail"], "at": at}).encode()
     if not webhook.startswith(("https://", "http://")):
-        raise ValueError(f"webhook must be http(s), got {webhook!r}")
+        raise ValueError("the webhook must be an http(s) URL")
     req = urllib.request.Request(webhook, data=body, method="POST",  # noqa: S310 - scheme checked above
                                  headers={"Content-Type": "application/json", "User-Agent": "escrow"})
     with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
         resp.read()
+
+
+def _why(exc: Exception) -> str:
+    """Why a delivery failed, without the webhook URL: it is a credential."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code} {exc.reason}"
+    if isinstance(exc, urllib.error.URLError):
+        return str(exc.reason)
+    return type(exc).__name__
 
 
 class Watcher:
@@ -145,9 +155,9 @@ class Watcher:
                 self.failures += 1
                 wait = min(RETRY_MAX, RETRY_FIRST * 2 ** min(self.failures - 1, 10))
                 self.retry_at = now + wait
-                self.send_error = str(exc)
-                self.log(f"escrow: webhook failed ({exc}); {len(self.queue)} alert(s) queued, "
-                         f"next try in {wait}s")
+                self.send_error = _why(exc)
+                self.log(f"escrow: webhook failed ({self.send_error}); {len(self.queue)} alert(s) "
+                         f"queued, next try in {wait}s")
                 return True
             self.queue = self.queue[1:]
             self.failures, self.retry_at, self.send_error = 0, 0.0, None
@@ -333,9 +343,9 @@ def serve(jobs: list[dict], state_path: str, *, host: str, port: int, token: str
     watcher.start(stop)
     # serve_forever calls this about twice a second: it restarts a dead watcher.
     httpd.service_actions = lambda: watcher.start(stop)
+    alerting = f"alerting a webhook at {urllib.parse.urlsplit(webhook).hostname}" if webhook else "no webhook"
     print(f"escrow listening on http://{host}:{httpd.server_port}  "
-          f"({len(jobs)} job(s), checking every {check_every:g}s"
-          f"{', alerting ' + webhook if webhook else ', no webhook'})", flush=True)
+          f"({len(jobs)} job(s), checking every {check_every:g}s, {alerting})", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -10,11 +10,15 @@ anything exploitable. You will get an acknowledgement within 72 hours.
 
 - **Local state only by default.** `escrow ping`, `run` and `check` read and
   write a JSON state file; nothing leaves the machine.
-- **`escrow serve` binds to 127.0.0.1 by default.** Pings require the token
-  from `$ESCROW_TOKEN`, compared in constant time.
-- **Tokens come from the environment** (`ESCROW_TOKEN`, `GITHUB_TOKEN` /
-  `GH_TOKEN`) and never from `escrow.yaml`. Prefer `$ESCROW_TOKEN` to
-  `--token`: command lines are visible to other local users and in CI logs.
+- **`escrow serve` binds to 127.0.0.1 by default** and refuses to listen
+  beyond it without a token. The token is compared in constant time and read
+  from a header only: pings are POST requests with `Authorization: Bearer`,
+  so a link preview or prefetch cannot record one.
+- **Secrets come from the environment** (`ESCROW_TOKEN`, `ESCROW_WEBHOOK`,
+  `GITHUB_TOKEN` / `GH_TOKEN`) and never from `escrow.yaml`. Prefer them to
+  `--token` and `--webhook`: command lines are visible to other local users
+  and in CI logs. escrow never prints the token or the webhook URL; logs and
+  `/health` name only the webhook's host and the HTTP status it returned.
 - `escrow gha` and `escrow k8s` only read: they list workflow runs and
   CronJobs, and never change them.
 
