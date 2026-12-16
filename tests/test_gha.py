@@ -7,6 +7,7 @@ import pathlib
 import sys
 import time
 import unittest
+import zoneinfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -18,15 +19,19 @@ NOW = dt.datetime(2026, 9, 26, 12, 0, tzinfo=dt.timezone.utc)
 H = dt.timedelta(hours=1)
 
 
-def every_run_gap(crons):
-    """The longest gap found by placing every run of the same two years."""
+def every_run_gap(crons, tz=dt.timezone.utc):
+    """The longest gap found by placing every run of the same two years, as
+    wall time in `tz`; a wall time the clock skips does not run."""
     runs = set()
     for expr in crons:
         minute, hour, dom, month, dow, dom_any, dow_any = cron._parsed(expr)
         for offset in range(731):
             day = dt.date(2025, 1, 1) + dt.timedelta(days=offset)
             if cron._day_matches(day, month, dom, dow, dom_any, dow_any):
-                runs.update(dt.datetime(day.year, day.month, day.day, h, m) for h in hour for m in minute)
+                for wall in (dt.datetime(day.year, day.month, day.day, h, m) for h in hour for m in minute):
+                    at = wall.replace(tzinfo=tz).astimezone(dt.timezone.utc)
+                    if at.astimezone(tz).replace(tzinfo=None) == wall:
+                        runs.add(at)
     return max(b - a for a, b in itertools.pairwise(sorted(runs)))
 
 
@@ -54,6 +59,17 @@ class TestLongestGap(unittest.TestCase):
                       ["0 0 29 2,3 *"], ["5 4 * * sun", "*/20 0-2 15 * *"]):
             with self.subTest(crons=crons):
                 self.assertEqual(longest_gap(crons), every_run_gap(crons))
+
+    def test_agrees_with_placing_every_run_across_clock_changes(self):
+        for zone in ("America/New_York", "Europe/Berlin", "Australia/Lord_Howe"):
+            tz = zoneinfo.ZoneInfo(zone)
+            for crons in (["30 2 * * *"], ["0 */6 * * *"], ["*/30 1-3 * * *"],
+                          ["0 2 * * 0", "45 1 * * 1-5"], ["*/10 * * * *"]):
+                with self.subTest(zone=zone, crons=crons):
+                    self.assertEqual(longest_gap(crons, tz), every_run_gap(crons, tz))
+        # New York skips 02:30 on the day it springs forward, so that run is missing.
+        self.assertEqual(longest_gap(["30 2 * * *"], zoneinfo.ZoneInfo("America/New_York")),
+                         dt.timedelta(hours=47))
 
     def test_a_schedule_of_every_minute_is_quick(self):
         started = time.perf_counter()

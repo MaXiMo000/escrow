@@ -259,7 +259,9 @@ CronJob records when it was last *scheduled* and when a run last
 *succeeded*; the two drifting apart is a schedule that fires while every
 Job fails -- a bad image, a missing secret, a quota -- and nothing alerts,
 because nothing errored at the CronJob level. `escrow k8s` compares both
-against the job's own schedule (`@daily`-style aliases included), names
+against the job's own schedule (`@daily`-style aliases included), read in
+its `spec.timeZone` when it has one, so a run that a daylight-saving change
+skips isn't reported late. It names
 suspended jobs without failing on them, and calls `kubectl` for you
 (`--context`, `-n`) or reads its JSON from `--from`.
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import subprocess
+import zoneinfo
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt
 from .cron import CronError, longest_gap
@@ -23,6 +24,16 @@ _ALIASES = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * *
 
 def _time(value):
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+def _zone(name: str | None) -> dt.tzinfo:
+    """A CronJob's `spec.timeZone`; without one its schedule runs in UTC."""
+    if not name:
+        return dt.timezone.utc
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        raise CronError(f"unknown time zone {name!r}") from None
 
 
 def kubectl_cronjobs(context: str | None = None, namespace: str | None = None) -> dict:
@@ -48,7 +59,7 @@ def check_cronjobs(listing: dict, now: dt.datetime, grace: dt.timedelta) -> list
                             "detail": f"'{name}' is suspended"})
             continue
         try:
-            gap = longest_gap([schedule])
+            gap = longest_gap([schedule], _zone(spec.get("timeZone")))
         except CronError as exc:
             results.append({**base, "status": NEVER_SEEN, "detail": f"'{name}': {exc}"})
             continue

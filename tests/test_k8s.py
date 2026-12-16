@@ -20,14 +20,16 @@ def iso(delta):
     return (NOW - delta).isoformat().replace("+00:00", "Z")
 
 
-def job(name, schedule, *, succeeded=None, scheduled=None, created=10 * 24 * H, suspend=False):
+def job(name, schedule, *, succeeded=None, scheduled=None, created=10 * 24 * H, suspend=False,
+        zone=None):
     status = {}
     if succeeded is not None:
         status["lastSuccessfulTime"] = iso(succeeded)
     if scheduled is not None:
         status["lastScheduleTime"] = iso(scheduled)
+    spec = {"schedule": schedule, "suspend": suspend, **({"timeZone": zone} if zone else {})}
     return {"metadata": {"name": name, "namespace": "prod", "creationTimestamp": iso(created)},
-            "spec": {"schedule": schedule, "suspend": suspend}, "status": status}
+            "spec": spec, "status": status}
 
 
 def statuses(*items):
@@ -50,6 +52,22 @@ class TestCronJobs(unittest.TestCase):
     def test_suspended_is_reported_as_deliberate(self):
         r = check_cronjobs({"items": [job("a", "@hourly", suspend=True)]}, NOW, H)[0]
         self.assertEqual((r["status"], r["intentional"]), (DISABLED, True))
+
+    def test_the_schedule_is_read_in_its_time_zone(self):
+        # 02:30 does not exist in New York on 8 March 2026, so Kubernetes
+        # skips that run: 28.5 hours after the 7 March run is not late.
+        now = dt.datetime(2026, 3, 8, 12, 0, tzinfo=dt.timezone.utc)
+        for zone, status in [("America/New_York", OK), (None, OVERDUE)]:
+            item = job("a", "30 2 * * *", zone=zone)
+            item["status"] = {"lastScheduleTime": "2026-03-07T07:30:00Z",  # 02:30 EST
+                              "lastSuccessfulTime": "2026-03-07T07:30:00Z"}
+            with self.subTest(zone=zone):
+                self.assertEqual(check_cronjobs({"items": [item]}, now, H)[0]["status"], status)
+
+    def test_an_unknown_time_zone_is_reported(self):
+        r = check_cronjobs({"items": [job("a", "@daily", zone="Mars/Olympus")]}, NOW, H)[0]
+        self.assertEqual(r["status"], NEVER_SEEN)
+        self.assertIn("unknown time zone 'Mars/Olympus'", r["detail"])
 
     def test_new_and_never_run(self):
         self.assertEqual(statuses(job("new", "@yearly", created=2 * H),
