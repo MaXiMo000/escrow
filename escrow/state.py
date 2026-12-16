@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import tempfile
+import time
 
 
 def load_state(path: str) -> dict:
@@ -59,7 +60,16 @@ def _locked(path: str):
         if os.name == "nt":
             import msvcrt
             f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # retries for 10 s, then OSError
+            # LK_LOCK would retry only once a second, ten times; poll instead.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.005)
             try:
                 yield
             finally:
