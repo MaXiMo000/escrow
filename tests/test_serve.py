@@ -6,6 +6,7 @@ alerts delivered to a real local webhook receiver, and `escrow ping --url`
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import http.server
 import io
@@ -27,6 +28,7 @@ from escrow.config import load_config
 from escrow.server import Watcher, make_handler
 
 JOBS_YAML = "jobs:\n  - name: backup\n    interval: 1h\n  - name: report\n    interval: 1d\n"
+BEARER = {"Authorization": "Bearer s3cret"}
 
 
 class Clock:
@@ -196,29 +198,36 @@ class TestSupervision(Base):
 
 
 class TestHttp(Base):
-    def _server(self, token=None):
-        self.watcher = Watcher(self.jobs, self.state, log=lambda m: None)
+    def _server(self, token=None, log=None):
+        self.watcher = Watcher(self.jobs, self.state, log=log or (lambda m: None))
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.watcher, token))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return f"http://127.0.0.1:{srv.server_port}"
 
-    def _get(self, url, headers=None):
-        req = urllib.request.Request(url, headers=headers or {}, method="POST")
+    def _request(self, url, headers=None, method="POST"):
+        req = urllib.request.Request(url, headers=headers or {}, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
-                return r.status, r.read().decode()
+                return r.status, dict(r.headers), r.read().decode()
         except urllib.error.HTTPError as e:
-            return e.code, e.read().decode()
+            return e.code, dict(e.headers), e.read().decode()
+
+    def _send(self, url, headers=None, method="POST"):
+        status, _, body = self._request(url, headers, method)
+        return status, body
+
+    def _page(self, url, headers=None):
+        return self._request(url, headers, "GET")
 
     def test_ping_fail_status_and_unknown_jobs(self):
         base = self._server()
-        self.assertEqual(self._get(f"{base}/ping/backup")[0], 200)
-        self.assertEqual(self._get(f"{base}/ping/report/fail?exit_code=7")[0], 200)
-        self.assertEqual(self._get(f"{base}/ping/not-declared")[0], 404)
-        self.assertEqual(self._get(f"{base}/ping/report/fail?exit_code=x")[0], 400)
-        status = {r["name"]: r for r in json.loads(self._get(f"{base}/status")[1])}
+        self.assertEqual(self._send(f"{base}/ping/backup")[0], 200)
+        self.assertEqual(self._send(f"{base}/ping/report/fail?exit_code=7")[0], 200)
+        self.assertEqual(self._send(f"{base}/ping/not-declared")[0], 404)
+        self.assertEqual(self._send(f"{base}/ping/report/fail?exit_code=x")[0], 400)
+        status = {r["name"]: r for r in json.loads(self._send(f"{base}/status")[1])}
         self.assertEqual(status["backup"]["status"], OK)
         self.assertEqual(status["report"]["status"], FAILED)
         self.assertIn("exit 7", status["report"]["detail"])
@@ -226,32 +235,58 @@ class TestHttp(Base):
 
     def test_health_says_what_is_wrong(self):
         base = self._server()
-        self.assertEqual(self._get(f"{base}/health"), (200, "ok"))
+        self.assertEqual(self._send(f"{base}/health"), (200, "ok"))
         pathlib.Path(self.state).write_text('{"backup": {"last_seen": "yesterday"}}')
         self.watcher.check()
-        status, body = self._get(f"{base}/health")
+        status, body = self._send(f"{base}/health")
         self.assertEqual(status, 503)
         self.assertIn("checks are failing", body)
 
     def test_token_is_required_everywhere_but_health(self):
         base = self._server(token="s3cret")
-        self.assertEqual(self._get(f"{base}/health"), (200, "ok"))
-        self.assertEqual(self._get(f"{base}/ping/backup")[0], 401)
-        self.assertEqual(self._get(f"{base}/ping/backup?token=wrong")[0], 401)
-        self.assertEqual(self._get(f"{base}/ping/backup?token=s3cret")[0], 200)
-        self.assertEqual(self._get(f"{base}/status", {"Authorization": "Bearer s3cret"})[0], 200)
+        self.assertEqual(self._send(f"{base}/health"), (200, "ok"))
+        self.assertEqual(self._send(f"{base}/ping/backup")[0], 401)
+        self.assertEqual(self._send(f"{base}/ping/backup", {"Authorization": "Bearer wrong"})[0], 401)
+        self.assertEqual(self._send(f"{base}/ping/backup?token=wrong")[0], 401)
+        self.assertEqual(self._send(f"{base}/ping/backup", BEARER)[0], 200)
+        self.assertEqual(self._send(f"{base}/status", BEARER)[0], 200)
 
-    def _page(self, url):
-        try:
-            with urllib.request.urlopen(url, timeout=10) as r:
-                return r.status, dict(r.headers), r.read().decode()
-        except urllib.error.HTTPError as e:
-            return e.code, dict(e.headers), e.read().decode()
+    def test_pings_are_post_only(self):
+        base = self._server(token="s3cret")
+        for url, headers in [(f"{base}/ping/backup", BEARER), (f"{base}/ping/backup?token=s3cret", {}),
+                             (f"{base}/ping/backup/fail", BEARER)]:
+            status, headers, body = self._request(url, headers, "GET")
+            self.assertEqual((status, headers["Allow"]), (405, "POST"))
+            self.assertIn("Authorization: Bearer", body)
+        self.assertEqual(self.watcher.results()[0]["status"], NEVER_SEEN)  # a preview recorded nothing
+
+    def test_a_token_in_the_url_still_pings_but_warns(self):
+        logs = []
+        base = self._server(token="s3cret", log=logs.append)
+        for _ in range(2):
+            status, body = self._send(f"{base}/ping/backup?token=s3cret")
+            self.assertEqual(status, 200)
+            self.assertIn("Authorization: Bearer", json.loads(body)["warning"])
+        self.assertEqual(sum("token in the URL" in m for m in logs), 1)  # once per job
+        self.assertNotIn("warning", json.loads(self._send(f"{base}/ping/backup", BEARER)[1]))
+        self.assertEqual(self.watcher.results()[0]["status"], OK)
+
+    def test_a_browser_opens_the_page_with_the_token_as_its_password(self):
+        base = self._server(token="s3cret")
+        status, headers, _ = self._page(f"{base}/")
+        self.assertEqual((status, headers["WWW-Authenticate"]), (401, 'Basic realm="escrow"'))
+
+        def basic(credentials):
+            return {"Authorization": "Basic " + base64.b64encode(credentials).decode()}
+        self.assertEqual(self._page(f"{base}/", basic(b":s3cret"))[0], 200)
+        self.assertEqual(self._page(f"{base}/", basic(b"anyone:s3cret"))[0], 200)
+        self.assertEqual(self._page(f"{base}/", basic(b"s3cret:wrong"))[0], 401)
+        self.assertEqual(self._page(f"{base}/", {"Authorization": "Basic %%%"})[0], 401)
 
     def test_status_page_needs_the_token_and_lists_worst_first(self):
         base = self._server(token="s3cret")
         self.assertEqual(self._page(f"{base}/")[0], 401)
-        self._get(f"{base}/ping/backup?token=s3cret")
+        self._send(f"{base}/ping/backup", BEARER)
         status, headers, page = self._page(f"{base}/?token=s3cret")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["Content-Type"])

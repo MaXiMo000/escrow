@@ -100,11 +100,11 @@ export ESCROW_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe())"
 escrow serve escrow.yaml --host 0.0.0.0 --webhook https://hooks.slack.com/services/...
 ```
 
-Jobs ping it with nothing but curl:
+Jobs ping it with nothing but curl, as a POST with the token in a header:
 
 ```bash
-# crontab
-0 3 * * *  /usr/local/bin/backup.sh && curl -fsS -X POST "https://escrow.example.net/ping/nightly-backup?token=$ESCROW_TOKEN"
+# crontab (ESCROW_TOKEN=... set at the top of it)
+0 3 * * *  /usr/local/bin/backup.sh && curl -fsS -X POST -H "Authorization: Bearer $ESCROW_TOKEN" https://escrow.example.net/ping/nightly-backup
 ```
 
 or with escrow itself, which also reports failures:
@@ -113,9 +113,10 @@ or with escrow itself, which also reports failures:
 escrow run nightly-backup --url https://escrow.example.net -- /usr/local/bin/backup.sh
 ```
 
-Open `https://escrow.example.net/?token=...` in a browser for a status
-page: every job, worst first, refreshing itself once a minute. It runs no
-script and loads nothing from anywhere. `/status` returns the same as JSON,
+Open `https://escrow.example.net/` in a browser for a status page: every
+job, worst first, refreshing itself once a minute. The browser asks for a
+user name and password: the password is the token, and any user name will
+do. The page runs no script and loads nothing from anywhere. `/status` returns the same as JSON,
 and `/health` (no token) is for your uptime check: it answers `ok`, or `503`
 with what stops escrow alerting right now (the checks failing or stalled, or
 alerts the webhook has refused for longer than two checks). A watcher thread
@@ -162,15 +163,25 @@ change was detected.
 |---|---|
 | `POST /ping/<job>` | ran and succeeded |
 | `POST /ping/<job>/fail?exit_code=N` | ran and failed |
+| `GET /` | the status page |
 | `GET /status` | every job's status, as JSON |
 | `GET /health` | `ok`, or `503` and what stops escrow alerting -- the one route that needs no token |
 
 Only jobs declared in `escrow.yaml` are accepted (anything else is a 404),
 so a stray ping can't grow the state. The token is required on every
-other route and compared in constant time; `escrow serve` refuses to
+other route, as `Authorization: Bearer <token>` (or as a browser's Basic
+auth password), and compared in constant time; `escrow serve` refuses to
 listen beyond localhost without one, since anyone who can reach the port
 could otherwise mark a dead job healthy. Put it behind your usual TLS
 reverse proxy (Caddy, nginx) when it's reachable from the internet.
+
+Pings are POST only: a chat app's link preview or a browser's prefetch,
+which only ever GET a URL, can't mark a dead job healthy. Upgrading from
+0.6 or earlier: a GET ping now answers `405`, and a ping with `?token=` in
+its URL is still recorded but answers with a warning (also logged once per
+job) and will be refused in a later release, because a URL with the token
+in it is kept by proxy and server logs. Move the token into the header as
+above; `escrow ping --url` and `escrow run --url` already send it there.
 
 ## Scheduled GitHub Actions, with nothing to wire up
 

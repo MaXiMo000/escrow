@@ -6,18 +6,26 @@ exist tomorrow -- and it watches the clock itself, alerting a webhook the
 moment a job's status changes. The same state file and the same checks as
 `escrow ping` / `escrow check`, just reachable over a network.
 
-    GET|POST /ping/<job>                 the job ran and succeeded
-    GET|POST /ping/<job>/fail?exit_code=N the job ran and failed
-    GET      /status                     every job's current status, as JSON
-    GET      /health                     "ok", or 503 and what stops escrow alerting
-                                         (no token needed)
+    POST /ping/<job>                  the job ran and succeeded
+    POST /ping/<job>/fail?exit_code=N the job ran and failed
+    GET  /                            a status page for people
+    GET  /status                      every job's current status, as JSON
+    GET  /health                      "ok", or 503 and what stops escrow alerting
+                                      (no token needed)
 
 Only declared jobs are accepted (anything else is 404), so a stray or
 hostile ping can't grow the state file. With a token set, every route but
-/health needs `Authorization: Bearer <token>` or `?token=<token>`.
+/health needs it, as `Authorization: Bearer <token>` or as the password of
+HTTP Basic auth (what a browser sends after asking for it).
+
+Pings are POST only, so a link preview or a prefetch, which only ever GETs a
+URL, can't mark a dead job healthy. `?token=` in a ping's URL still records
+the ping but answers with a warning: a URL with the token in it ends up in
+proxy and server logs.
 """
 from __future__ import annotations
 
+import base64
 import hmac
 import html
 import http.server
@@ -32,6 +40,12 @@ import urllib.request
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt, check_jobs
 from .state import load_state, record_ping, save_state
+
+POST_ONLY = ("pings are POST only, with the token in an `Authorization: Bearer` header: "
+             "curl -fsS -X POST -H \"Authorization: Bearer $ESCROW_TOKEN\" <url>")
+TOKEN_IN_URL = ("the token belongs in an `Authorization: Bearer` header, not the URL, where "
+                "proxies and logs keep it; `?token=` on pings is deprecated and will be refused "
+                "in a later release")
 
 # After the webhook refuses an alert, the next try waits this long, doubling
 # up to the cap, until one gets through.
@@ -224,14 +238,25 @@ td:first-child{{font-family:ui-monospace,monospace;white-space:nowrap}}
 <table>{rows}</table></main></body></html>"""
 
 
+def _basic_password(credentials: str) -> str:
+    try:
+        return base64.b64decode(credentials, validate=True).decode().partition(":")[2]
+    except ValueError:  # not base64, or not UTF-8
+        return ""
+
+
 def make_handler(watcher: Watcher, token: str | None):
+    warned: set[str] = set()  # jobs already logged for sending the token in the URL
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "escrow"
 
-        def _reply(self, code: int, body) -> None:
+        def _reply(self, code: int, body, headers: dict | None = None) -> None:
             data = (json.dumps(body, indent=2) if not isinstance(body, str) else body).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json" if not isinstance(body, str) else "text/plain")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -239,8 +264,11 @@ def make_handler(watcher: Watcher, token: str | None):
         def _authorized(self, query: dict) -> bool:
             if not token:
                 return True
-            header = self.headers.get("Authorization", "")
-            given = header[7:] if header.startswith("Bearer ") else (query.get("token") or [""])[0]
+            scheme, _, given = self.headers.get("Authorization", "").partition(" ")
+            if scheme.lower() == "basic":
+                given = _basic_password(given)
+            elif scheme.lower() != "bearer":
+                given = (query.get("token") or [""])[0]
             return hmac.compare_digest(given.encode(), token.encode())
 
         def _route(self) -> None:
@@ -250,8 +278,12 @@ def make_handler(watcher: Watcher, token: str | None):
             if parts == ["health"]:
                 problem = watcher.problem()
                 return self._reply(503 if problem else 200, problem or "ok")
+            ping = len(parts) in (2, 3) and parts[0] == "ping" and (len(parts) == 2 or parts[2] == "fail")
+            if ping and self.command != "POST":
+                return self._reply(405, {"error": POST_ONLY}, {"Allow": "POST"})
             if not self._authorized(query):
-                return self._reply(401, {"error": "missing or wrong token"})
+                return self._reply(401, {"error": "missing or wrong token"},
+                                   {"WWW-Authenticate": 'Basic realm="escrow"'})
             if parts == ["status"]:
                 return self._reply(200, watcher.results())
             if parts == [] and self.command == "GET":
@@ -264,7 +296,7 @@ def make_handler(watcher: Watcher, token: str | None):
                 self.end_headers()
                 self.wfile.write(data)
                 return None
-            if len(parts) in (2, 3) and parts[0] == "ping" and (len(parts) == 2 or parts[2] == "fail"):
+            if ping:
                 name = parts[1]
                 if name not in watcher.names:
                     return self._reply(404, {"error": f"'{name}' is not a declared job"})
@@ -276,7 +308,13 @@ def make_handler(watcher: Watcher, token: str | None):
                     except ValueError:
                         return self._reply(400, {"error": "exit_code must be an integer"})
                 watcher.ping(name, ok=ok, exit_code=exit_code)
-                return self._reply(200, {"job": name, "recorded": "ok" if ok else "fail"})
+                reply = {"job": name, "recorded": "ok" if ok else "fail"}
+                if "token" in query:
+                    reply["warning"] = TOKEN_IN_URL
+                    if name not in warned:
+                        warned.add(name)
+                        watcher.log(f"escrow: '{name}' sent its token in the URL; {TOKEN_IN_URL}")
+                return self._reply(200, reply)
             return self._reply(404, {"error": "not found"})
 
         do_GET = do_POST = _route
