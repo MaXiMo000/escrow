@@ -87,6 +87,10 @@ records a failure.) Then, on its own schedule, check every declared job:
 escrow check escrow.yaml     # exit 1 if anything is overdue, failed or never seen
 ```
 
+Pings land in `escrow-state.json` (`--state` to move it). Jobs that finish at
+the same moment take turns through a lock on `escrow-state.json.lock`, so
+none overwrites another's ping.
+
 ### Across machines, CI runners, containers: `escrow serve`
 
 A state file only works when the job and the check share a disk -- and a

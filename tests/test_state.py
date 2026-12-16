@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
+from escrow import state
 from escrow.state import load_state, record_ping, save_state
 
 
@@ -61,6 +66,33 @@ class TestState(unittest.TestCase):
         save_state(self.path, {"x": {"last_seen": 1.0}})
         leftovers = list(pathlib.Path(self.tmp.name).glob(".escrow-*"))
         self.assertEqual(leftovers, [])
+
+    def test_pings_at_the_same_moment_are_all_kept(self):
+        # Every writer reads the file, then waits a little before writing it
+        # back: without a lock, each would overwrite the others' pings.
+        def slow_load(path):
+            data = load_state(path)
+            time.sleep(0.2)
+            return data
+
+        with mock.patch.object(state, "load_state", slow_load):
+            writers = [threading.Thread(target=record_ping, args=(self.path, name, 1000.0))
+                       for name in ("backup", "report", "cleanup")]
+            for w in writers:
+                w.start()
+            for w in writers:
+                w.join()
+        self.assertEqual(set(load_state(self.path)), {"backup", "report", "cleanup"})
+
+    def test_pings_from_separate_processes_are_all_kept(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from escrow.state import record_ping\n"
+                "for i in range(40): record_ping(sys.argv[2], f'{sys.argv[3]}-{i}', 1000.0)")
+        root = str(pathlib.Path(__file__).parent.parent)
+        procs = [subprocess.Popen([sys.executable, "-c", code, root, self.path, f"job{n}"])
+                 for n in range(4)]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=60), 0)
+        self.assertEqual(len(load_state(self.path)), 160)
 
 
 if __name__ == "__main__":

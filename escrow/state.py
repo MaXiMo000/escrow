@@ -1,14 +1,14 @@
 """Where each job's last ping is recorded: one small JSON file.
 
-Built for the common case -- a single host (or a shared filesystem both
-the job and the checker can see) -- not for concurrent writers racing on a
-network filesystem. A cron job and a monitoring check on the same box, or
-a NAS-mounted state file, are the target; a distributed fleet of machines
-all pinging the same file needs a real datastore, not this. Said plainly
-in README rather than silently outgrown.
+A ping reads, updates and rewrites the file while holding an exclusive lock
+on a sibling `<file>.lock`, so jobs pinging at the same moment never lose
+each other's update; every write is an atomic rename, so a reader never sees
+half a file. Built for one host, or a shared filesystem whose locks work: a
+fleet of machines pinging one file needs `escrow serve` instead.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -48,16 +48,40 @@ def save_state(path: str, state: dict) -> None:
         raise
 
 
+@contextlib.contextmanager
+def _locked(path: str):
+    """Holds an exclusive lock on `<path>.lock`, a file that is never
+    replaced (the state file itself is, on every write). The OS drops the
+    lock if the process dies holding it."""
+    lock = pathlib.Path(path).with_name(pathlib.Path(path).name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "ab") as f:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # retries for 10 s, then OSError
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)  # released when the file closes
+            yield
+
+
 def record_ping(path: str, job_name: str, when: float, *, ok: bool = True,
                 exit_code: int | None = None) -> None:
     """ok=True: the job ran and succeeded (last_seen moves forward).
     ok=False: it ran and failed -- recorded without moving last_seen, so a
     job that keeps failing still goes overdue on schedule as well."""
-    state = load_state(path)
-    record = state.get(job_name, {})
-    if ok:
-        record = {"last_seen": when, "last_status": "ok"}
-    else:
-        record.update({"last_status": "fail", "failed_at": when, "exit_code": exit_code})
-    state[job_name] = record
-    save_state(path, state)
+    with _locked(path):
+        state = load_state(path)
+        record = state.get(job_name, {})
+        if ok:
+            record = {"last_seen": when, "last_status": "ok"}
+        else:
+            record.update({"last_status": "fail", "failed_at": when, "exit_code": exit_code})
+        state[job_name] = record
+        save_state(path, state)
