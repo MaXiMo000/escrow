@@ -13,7 +13,8 @@ import json
 import subprocess
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt
-from .gha import DISABLED, CronError, longest_gap
+from .cron import CronError, longest_gap
+from .gha import DISABLED
 
 _ALIASES = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *",
             "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *",

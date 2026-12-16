@@ -2,17 +2,32 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import pathlib
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
+from escrow import cron
 from escrow.check import FAILED, NEVER_SEEN, OK, OVERDUE
 from escrow.gha import DISABLED, CronError, check_repo, longest_gap
 
 NOW = dt.datetime(2026, 9, 26, 12, 0, tzinfo=dt.timezone.utc)
 H = dt.timedelta(hours=1)
+
+
+def every_run_gap(crons):
+    """The longest gap found by placing every run of the same two years."""
+    runs = set()
+    for expr in crons:
+        minute, hour, dom, month, dow, dom_any, dow_any = cron._parsed(expr)
+        for offset in range(731):
+            day = dt.date(2025, 1, 1) + dt.timedelta(days=offset)
+            if cron._day_matches(day, month, dom, dow, dom_any, dow_any):
+                runs.update(dt.datetime(day.year, day.month, day.day, h, m) for h in hour for m in minute)
+    return max(b - a for a, b in itertools.pairwise(sorted(runs)))
 
 
 class TestLongestGap(unittest.TestCase):
@@ -32,6 +47,18 @@ class TestLongestGap(unittest.TestCase):
 
     def test_names_and_sunday_as_seven(self):
         self.assertEqual(longest_gap(["0 0 * * SUN"]), longest_gap(["0 0 * * 7"]))
+
+    def test_agrees_with_placing_every_run(self):
+        for crons in (["*/5 * * * *"], ["15,45 9-17 * * 1-5"], ["*/7 */5 * * *"],
+                      ["0 0 * * 0", "0 12 1 * *"], ["0 22 * * 1-5", "0 2 * * 6"],
+                      ["0 0 29 2,3 *"], ["5 4 * * sun", "*/20 0-2 15 * *"]):
+            with self.subTest(crons=crons):
+                self.assertEqual(longest_gap(crons), every_run_gap(crons))
+
+    def test_a_schedule_of_every_minute_is_quick(self):
+        started = time.perf_counter()
+        self.assertEqual(longest_gap(["* * * * *"]), dt.timedelta(minutes=1))
+        self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_nonsense_is_an_error_not_a_pass(self):
         for bad in ("* * *", "61 * * * *", "0 0 31 2 *"):

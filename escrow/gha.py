@@ -20,7 +20,7 @@ import urllib.request
 import yaml
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt
-from .cron import CronError, fire_times, longest_gap  # noqa: F401 - re-exported
+from .cron import CronError, longest_gap
 
 DISABLED = "disabled"
 API = "https://api.github.com"
