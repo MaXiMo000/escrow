@@ -144,8 +144,16 @@ so it can never share a state file -- pings the same way:
 Whenever a job's status changes -- goes quiet, fails, never showed up,
 recovers -- escrow POSTs one JSON alert to `--webhook`. The payload
 carries `text` (what Slack and Mattermost webhooks read) and `content`
-(Discord), plus `job`, `status`, `previous` and `detail` for anything
-else. Alerts fire on changes only, never repeatedly for the same state.
+(Discord), plus `job`, `status`, `previous`, `detail` and `at` (when the
+change was seen, UTC) for anything else. Alerts fire on changes only, never
+repeatedly for the same state.
+
+An alert the webhook refuses or can't be reached for is not dropped: it
+waits in an outbox beside the state file (`state.json` keeps it in
+`state.alerts.json`) and is retried, oldest first, after 30 seconds and then
+at doubling intervals up to every 5 minutes, until the webhook accepts it.
+The outbox survives restarts, and an alert delivered late says when the
+change was detected.
 
 | endpoint | |
 |---|---|

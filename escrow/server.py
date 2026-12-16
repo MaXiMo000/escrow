@@ -21,6 +21,7 @@ import hmac
 import html
 import http.server
 import json
+import pathlib
 import sys
 import threading
 import time
@@ -28,17 +29,24 @@ import urllib.parse
 import urllib.request
 
 from .check import FAILED, NEVER_SEEN, OK, OVERDUE, check_jobs
-from .state import load_state, record_ping
+from .state import load_state, record_ping, save_state
+
+# After the webhook refuses an alert, the next try waits this long, doubling
+# up to the cap, until one gets through.
+RETRY_FIRST, RETRY_MAX = 30, 300
 
 
-def send_alert(webhook: str, result: dict, previous: str | None) -> None:
+def send_alert(webhook: str, alert: dict, now: float) -> None:
     """POSTs one status change. `text` is what Slack, Mattermost and most
     chat webhooks read; `content` is Discord's name for the same thing."""
-    arrow = f"{previous} -> " if previous else ""
-    text = f"escrow: {result['name']} is {arrow}{result['status'].upper()} -- {result['detail']}"
-    body = json.dumps({"text": text, "content": text, "job": result["name"],
-                       "status": result["status"], "previous": previous,
-                       "detail": result["detail"]}).encode()
+    arrow = f"{alert['previous']} -> " if alert["previous"] else ""
+    text = f"escrow: {alert['job']} is {arrow}{alert['status'].upper()} -- {alert['detail']}"
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(alert["at"]))
+    if now - alert["at"] >= 60:
+        text += f" (detected {at[:10]} {at[11:16]} UTC)"
+    body = json.dumps({"text": text, "content": text, "job": alert["job"],
+                       "status": alert["status"], "previous": alert["previous"],
+                       "detail": alert["detail"], "at": at}).encode()
     if not webhook.startswith(("https://", "http://")):
         raise ValueError(f"webhook must be http(s), got {webhook!r}")
     req = urllib.request.Request(webhook, data=body, method="POST",  # noqa: S310 - scheme checked above
@@ -49,7 +57,11 @@ def send_alert(webhook: str, result: dict, previous: str | None) -> None:
 
 class Watcher:
     """Owns the state file for the server's lifetime: one lock around every
-    read-modify-write, so concurrent pings can't lose each other's update."""
+    read-modify-write, so concurrent pings can't lose each other's update.
+
+    With a webhook, alerts wait in an outbox file beside the state file
+    until the webhook accepts them, so neither a refused request nor a
+    restart loses one."""
 
     def __init__(self, jobs: list[dict], state_path: str, webhook: str | None = None,
                  clock=time.time, log=lambda msg: print(msg, file=sys.stderr, flush=True)):
@@ -60,7 +72,13 @@ class Watcher:
         self.clock = clock
         self.log = log
         self.lock = threading.Lock()
-        self.last_status: dict[str, str] = {}
+        self.outbox = str(pathlib.Path(state_path).with_suffix(".alerts.json"))
+        saved = load_state(self.outbox) if webhook else {}
+        self.last_status: dict[str, str] = saved.get("last_status", {})
+        # Replaced, never changed in place: other threads may read it.
+        self.queue: list[dict] = saved.get("queue", [])
+        self.failures: int = saved.get("failures", 0)
+        self.retry_at: float = saved.get("retry_at", 0.0)
 
     def ping(self, name: str, ok: bool = True, exit_code: int | None = None) -> None:
         with self.lock:
@@ -71,23 +89,45 @@ class Watcher:
             return check_jobs(self.jobs, load_state(self.state_path), self.clock())
 
     def tick(self) -> list[dict]:
-        """Evaluate every job; alert on each one whose status changed since
-        the last tick. On the first tick anything not ok alerts, so a job
-        that was already broken when the server (re)started isn't missed."""
+        """Evaluate every job, queue an alert for each one whose status
+        changed since the last tick, then deliver the queue. On the first
+        tick anything not ok alerts, so a job that was already broken when
+        the server first started isn't missed."""
+        now = self.clock()
+        results = self.results()
         changed = []
-        for r in self.results():
+        for r in results:
             prev = self.last_status.get(r["name"])
             if r["status"] != prev and not (prev is None and r["status"] == OK):
                 changed.append((r, prev))
-            self.last_status[r["name"]] = r["status"]
-        for r, prev in changed:
-            self.log(f"escrow: {r['name']}: {prev or 'start'} -> {r['status']} ({r['detail']})")
-            if self.webhook:
-                try:
-                    send_alert(self.webhook, r, prev)
-                except Exception as exc:  # noqa: BLE001 -- a dead webhook must not stop the watcher
-                    self.log(f"escrow: webhook failed for {r['name']}: {exc}")
+                self.log(f"escrow: {r['name']}: {prev or 'start'} -> {r['status']} ({r['detail']})")
+        self.last_status = {r["name"]: r["status"] for r in results}
+        if self.webhook:
+            self.queue = self.queue + [{"job": r["name"], "status": r["status"], "previous": prev,
+                                        "detail": r["detail"], "at": now} for r, prev in changed]
+            if self._deliver(now) or changed:
+                save_state(self.outbox, {"last_status": self.last_status, "queue": self.queue,
+                                         "failures": self.failures, "retry_at": self.retry_at})
         return [r for r, _ in changed]
+
+    def _deliver(self, now: float) -> bool:
+        """Sends queued alerts oldest first and stops at the first refusal,
+        backing off before the next try. True if it tried at all."""
+        if not self.queue or now < self.retry_at:
+            return False
+        while self.queue:
+            try:
+                send_alert(self.webhook, self.queue[0], now)
+            except Exception as exc:  # noqa: BLE001 -- any refusal means try again later
+                self.failures += 1
+                wait = min(RETRY_MAX, RETRY_FIRST * 2 ** min(self.failures - 1, 10))
+                self.retry_at = now + wait
+                self.log(f"escrow: webhook failed ({exc}); {len(self.queue)} alert(s) queued, "
+                         f"next try in {wait}s")
+                return True
+            self.queue = self.queue[1:]
+            self.failures, self.retry_at = 0, 0.0
+        return True
 
     def run_forever(self, every: float, stop: threading.Event) -> None:
         while not stop.is_set():

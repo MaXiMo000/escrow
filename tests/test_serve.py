@@ -37,13 +37,17 @@ class Clock:
 
 
 @contextlib.contextmanager
-def webhook_receiver():
-    received = []
+def webhook_receiver(refuse_first=0):
+    """A webhook that answers 503 to its first `refuse_first` requests."""
+    received, attempts = [], []
 
     class Hook(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            self.send_response(204)
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            attempts.append(body)
+            if len(attempts) > refuse_first:
+                received.append(body)
+            self.send_response(204 if len(attempts) > refuse_first else 503)
             self.end_headers()
 
         def log_message(self, *a):
@@ -95,6 +99,33 @@ class TestWatcher(Base):
         w = Watcher(self.jobs, self.state, "http://127.0.0.1:9/nothing-listens-here", log=logs.append)
         w.tick()
         self.assertTrue(any("webhook failed" in m for m in logs))
+
+    def test_an_alert_the_webhook_refuses_is_retried_until_delivered(self):
+        clock = Clock()
+        with webhook_receiver(refuse_first=2) as (url, received):
+            w = Watcher(self.jobs, self.state, url, clock=clock, log=lambda m: None)
+            w.ping("backup")
+            w.tick()                            # 'report' never seen: refused
+            clock.now += 10
+            w.tick()                            # still backing off: not tried
+            self.assertEqual(received, [])
+            clock.now += 60
+            w.tick()                            # refused again
+            clock.now += 120
+            w.tick()                            # delivered
+            clock.now += 600
+            w.tick()                            # and only once
+        self.assertEqual([(a["job"], a["status"]) for a in received], [("report", NEVER_SEEN)])
+        self.assertIn("detected", received[0]["text"])  # it arrived late, and says when it happened
+
+    def test_queued_alerts_survive_a_restart_and_are_not_repeated(self):
+        clock = Clock()
+        with webhook_receiver(refuse_first=1) as (url, received):
+            Watcher(self.jobs, self.state, url, clock=clock, log=lambda m: None).tick()
+            clock.now += 60
+            Watcher(self.jobs, self.state, url, clock=clock, log=lambda m: None).tick()
+        self.assertEqual([(a["job"], a["status"]) for a in received],
+                         [("backup", NEVER_SEEN), ("report", NEVER_SEEN)])
 
 
 class TestHttp(Base):
