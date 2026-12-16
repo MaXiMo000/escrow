@@ -60,9 +60,6 @@ class TestCli(unittest.TestCase):
         self.assertIn("[!!]", buf.getvalue())
 
     def test_state_path_that_is_a_directory_is_a_clean_error_on_ping(self):
-        """Found by testing an actual misconfigured --state: recording a
-        ping into a path that's a directory used to raise IsADirectoryError
-        straight out of main() as a traceback."""
         state_dir = self.dir / "a_directory"
         state_dir.mkdir()
         with self.assertRaises(SystemExit) as ctx:

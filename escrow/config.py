@@ -1,12 +1,8 @@
 """Load and validate escrow.yaml: the jobs expected to ping in, and how
 often each one is allowed to go quiet before that's a problem.
 
-Jobs must be declared up front, in a file `check` reads -- a job that is
-only ever known because it once pinged would be exactly as invisible as
-before the first time it silently stopped running, or if it never started
-in the first place. Declaring first and checking reality against the
-declaration is the same discipline `invariant` already applies to
-database state, applied here to "did this job show up at all."
+Jobs are declared up front, in a file `check` reads: a job only known
+because it once pinged would be invisible the day it never pinged at all.
 """
 from __future__ import annotations
 

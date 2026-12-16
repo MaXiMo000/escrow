@@ -29,18 +29,13 @@ class TestCheckJobs(unittest.TestCase):
         self.assertGreater(results[0]["overdue_by_seconds"], 0)
 
     def test_exactly_at_the_interval_boundary_is_still_ok(self):
-        """The whole point of an interval is 'up to and including this
-        long is fine' -- past it, not at it, is what makes something
-        overdue."""
+        """An interval is inclusive: overdue means past it, not at it."""
         jobs = [_job("x", "1h", 3600)]
         state = {"x": {"last_seen": 1000.0}}
         results = check_jobs(jobs, state, now=1000.0 + 3600)
         self.assertEqual(results[0]["status"], OK)
 
     def test_a_job_that_never_pinged_is_never_seen_not_overdue(self):
-        """A different status on purpose: 'stopped running' and 'never
-        started' are different facts an operator needs to act on
-        differently, and collapsing them into one status would hide that."""
         jobs = [_job("weekly-report", "8d", 8 * 86400)]
         results = check_jobs(jobs, state={}, now=1000.0)
         self.assertEqual(results[0]["status"], NEVER_SEEN)

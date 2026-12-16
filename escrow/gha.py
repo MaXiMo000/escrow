@@ -95,10 +95,8 @@ def check_repo(repo: str, now: dt.datetime, grace: dt.timedelta, get=_get) -> li
             continue
         started = dt.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         if now - started > allowed:
-            # The filtered runs list can lag: one pass over eight large repos
-            # saw django, vite and cpython "overdue" by days while their
-            # newest scheduled runs were hours old. Ask again, unfiltered,
-            # before calling anything silent.
+            # The event=schedule list can trail by days: ask again,
+            # unfiltered, before calling anything silent.
             recent = get(f"/repos/{repo}/actions/workflows/{wf['id']}/runs?per_page=30")
             for other in recent.get("workflow_runs") or []:
                 if other.get("event") == "schedule" and other["created_at"] > run["created_at"]:

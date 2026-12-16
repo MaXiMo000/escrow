@@ -50,9 +50,6 @@ class TestState(unittest.TestCase):
         self.assertEqual(load_state(self.path), {})
 
     def test_state_path_that_is_a_directory_reads_as_empty_not_a_crash(self):
-        """Found by testing an actual misconfigured --state pointed at a
-        directory: load_state used to only catch JSONDecodeError, and
-        IsADirectoryError (also an OSError) escaped uncaught."""
         dir_path = str(pathlib.Path(self.tmp.name) / "a_directory")
         pathlib.Path(dir_path).mkdir()
         self.assertEqual(load_state(dir_path), {})

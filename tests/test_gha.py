@@ -129,7 +129,7 @@ class TestCheckRepo(unittest.TestCase):
         self.assertIn("started on schedule 2h ago and is still running", r["detail"])
 
     def test_a_workflow_newer_than_its_schedule_is_waiting_not_missing(self):
-        # Seen live: a weekly workflow added three days ago read as "never run".
+        # A weekly workflow added three days ago has had no run due yet.
         fresh = (NOW - 3 * 24 * H).isoformat().replace("+00:00", "Z")
         r = check_repo("o/r", NOW, H, get=fake_api(runs=[], cron="0 0 * * 1", created=fresh))[0]
         self.assertEqual(r["status"], OK)
@@ -159,8 +159,7 @@ class TestCheckRepo(unittest.TestCase):
         self.assertTrue(manual["intentional"])
 
     def test_a_stale_filtered_page_is_rechecked_before_calling_it_silent(self):
-        # Seen live: the event=schedule list returned a week-old run for
-        # django while its newest scheduled run was hours old.
+        # The event=schedule list can trail the workflow's own runs by days.
         self.assertEqual(self.status(runs=[run(7 * 24 * H)],
                                      unfiltered=[run(10 * H), run(7 * 24 * H)]), OK)
 
