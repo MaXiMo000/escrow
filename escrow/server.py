@@ -9,7 +9,8 @@ moment a job's status changes. The same state file and the same checks as
     GET|POST /ping/<job>                 the job ran and succeeded
     GET|POST /ping/<job>/fail?exit_code=N the job ran and failed
     GET      /status                     every job's current status, as JSON
-    GET      /health                     "ok" (no token needed)
+    GET      /health                     "ok", or 503 and what stops escrow alerting
+                                         (no token needed)
 
 Only declared jobs are accepted (anything else is 404), so a stray or
 hostile ping can't grow the state file. With a token set, every route but
@@ -25,10 +26,11 @@ import pathlib
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 
-from .check import FAILED, NEVER_SEEN, OK, OVERDUE, check_jobs
+from .check import FAILED, NEVER_SEEN, OK, OVERDUE, _fmt, check_jobs
 from .state import load_state, record_ping, save_state
 
 # After the webhook refuses an alert, the next try waits this long, doubling
@@ -64,7 +66,8 @@ class Watcher:
     restart loses one."""
 
     def __init__(self, jobs: list[dict], state_path: str, webhook: str | None = None,
-                 clock=time.time, log=lambda msg: print(msg, file=sys.stderr, flush=True)):
+                 clock=time.time, log=lambda msg: print(msg, file=sys.stderr, flush=True),
+                 every: float = 60):
         self.jobs = jobs
         self.names = {j["name"] for j in jobs}
         self.state_path = state_path
@@ -79,6 +82,12 @@ class Watcher:
         self.queue: list[dict] = saved.get("queue", [])
         self.failures: int = saved.get("failures", 0)
         self.retry_at: float = saved.get("retry_at", 0.0)
+        self.send_error: str | None = None
+        self.every = every
+        self.started = clock()
+        self.checked_at: float | None = None
+        self.check_error: str | None = None
+        self.thread: threading.Thread | None = None
 
     def ping(self, name: str, ok: bool = True, exit_code: int | None = None) -> None:
         with self.lock:
@@ -122,17 +131,60 @@ class Watcher:
                 self.failures += 1
                 wait = min(RETRY_MAX, RETRY_FIRST * 2 ** min(self.failures - 1, 10))
                 self.retry_at = now + wait
+                self.send_error = str(exc)
                 self.log(f"escrow: webhook failed ({exc}); {len(self.queue)} alert(s) queued, "
                          f"next try in {wait}s")
                 return True
             self.queue = self.queue[1:]
-            self.failures, self.retry_at = 0, 0.0
+            self.failures, self.retry_at, self.send_error = 0, 0.0, None
         return True
 
-    def run_forever(self, every: float, stop: threading.Event) -> None:
-        while not stop.is_set():
+    def check(self) -> None:
+        """One tick that never raises: a failure is logged (once, until it
+        changes) and reported by /health, and the next tick tries again."""
+        try:
             self.tick()
-            stop.wait(every)
+        except Exception as exc:  # noqa: BLE001 -- the watcher must outlive any one bad check
+            error = f"{type(exc).__name__}: {exc}"
+            if error != self.check_error:
+                self.log(f"escrow: check failed, retrying every {self.every:g}s\n{traceback.format_exc().rstrip()}")
+            self.check_error = error
+        else:
+            self.checked_at, self.check_error = self.clock(), None
+
+    def run_forever(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            self.check()
+            stop.wait(self.every)
+
+    def start(self, stop: threading.Event) -> None:
+        """Runs the checks on a thread of their own. Called again, restarts
+        that thread if it has died."""
+        if self.thread is not None:
+            if self.thread.is_alive():
+                return
+            self.log("escrow: the watcher thread stopped; restarting it")
+        self.thread = threading.Thread(target=self.run_forever, args=(stop,),
+                                       name="escrow-watcher", daemon=True)
+        self.thread.start()
+
+    def problem(self) -> str | None:
+        """What stops escrow alerting right now, or None: the checks have
+        died, are failing or stalled, or the webhook has refused alerts for
+        longer than two checks."""
+        now, late = self.clock(), 2 * self.every + 60
+        if self.thread is not None and not self.thread.is_alive():
+            return "the watcher thread is not running"
+        if self.check_error:
+            return f"checks are failing: {self.check_error}"
+        quiet = now - (self.checked_at or self.started)
+        if quiet > late:
+            return f"no check has completed in {_fmt(quiet)}"
+        queue = self.queue
+        if queue and now - queue[0]["at"] > late:
+            return (f"{len(queue)} alert(s) not delivered for {_fmt(now - queue[0]['at'])}"
+                    + (f": {self.send_error}" if self.send_error else ""))
+        return None
 
 
 _LABEL = {OK: "ok", OVERDUE: "overdue", FAILED: "failed", NEVER_SEEN: "never seen"}
@@ -196,7 +248,8 @@ def make_handler(watcher: Watcher, token: str | None):
             query = urllib.parse.parse_qs(url.query)
             parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
             if parts == ["health"]:
-                return self._reply(200, "ok")
+                problem = watcher.problem()
+                return self._reply(503 if problem else 200, problem or "ok")
             if not self._authorized(query):
                 return self._reply(401, {"error": "missing or wrong token"})
             if parts == ["status"]:
@@ -236,10 +289,12 @@ def make_handler(watcher: Watcher, token: str | None):
 
 def serve(jobs: list[dict], state_path: str, *, host: str, port: int, token: str | None,
           webhook: str | None, check_every: float) -> int:
-    watcher = Watcher(jobs, state_path, webhook)
+    watcher = Watcher(jobs, state_path, webhook, every=check_every)
     httpd = http.server.ThreadingHTTPServer((host, port), make_handler(watcher, token))
     stop = threading.Event()
-    threading.Thread(target=watcher.run_forever, args=(check_every, stop), daemon=True).start()
+    watcher.start(stop)
+    # serve_forever calls this about twice a second: it restarts a dead watcher.
+    httpd.service_actions = lambda: watcher.start(stop)
     print(f"escrow listening on http://{host}:{httpd.server_port}  "
           f"({len(jobs)} job(s), checking every {check_every:g}s"
           f"{', alerting ' + webhook if webhook else ', no webhook'})", flush=True)

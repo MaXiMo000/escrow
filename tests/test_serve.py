@@ -14,6 +14,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -60,6 +61,14 @@ def webhook_receiver(refuse_first=0):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def wait_for(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting")
+        time.sleep(0.01)
 
 
 class Base(unittest.TestCase):
@@ -128,6 +137,64 @@ class TestWatcher(Base):
                          [("backup", NEVER_SEEN), ("report", NEVER_SEEN)])
 
 
+class TestSupervision(Base):
+    def start(self, watcher):
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        watcher.start(stop)
+        return stop
+
+    def test_a_failing_check_is_reported_and_retried_not_fatal(self):
+        pathlib.Path(self.state).write_text('{"backup": {"last_seen": "yesterday"}}')
+        logs = []
+        w = Watcher(self.jobs, self.state, log=logs.append, every=0.02)
+        self.start(w)
+        wait_for(lambda: w.problem())
+        self.assertIn("checks are failing: TypeError", w.problem())
+        pathlib.Path(self.state).write_text("{}")
+        wait_for(lambda: w.problem() is None)
+        self.assertTrue(w.thread.is_alive())
+        self.assertEqual(sum("check failed" in m for m in logs), 1)  # once, not every tick
+
+    def test_a_watcher_thread_that_dies_is_reported_and_restarted(self):
+        w = Watcher(self.jobs, self.state, log=lambda m: None, every=0.02)
+        real = w.run_forever
+        runs = []
+
+        def ends_the_first_time(stop):
+            runs.append(1)
+            if len(runs) > 1:
+                real(stop)
+
+        w.run_forever = ends_the_first_time
+        stop = self.start(w)
+        w.thread.join(5)
+        self.assertEqual(w.problem(), "the watcher thread is not running")
+        w.start(stop)                 # what the server's supervisor calls twice a second
+        wait_for(lambda: w.checked_at is not None)
+        self.assertIsNone(w.problem())
+
+    def test_a_stalled_check_is_reported(self):
+        clock = Clock()
+        w = Watcher(self.jobs, self.state, clock=clock, log=lambda m: None, every=60)
+        w.check()
+        self.assertIsNone(w.problem())
+        clock.now += 181
+        self.assertEqual(w.problem(), "no check has completed in 3m")
+
+    def test_alerts_the_webhook_keeps_refusing_are_reported(self):
+        clock = Clock()
+        with webhook_receiver(refuse_first=99) as (url, _):
+            w = Watcher(self.jobs, self.state, url, clock=clock, log=lambda m: None, every=60)
+            w.check()
+            clock.now += 120
+            w.check()
+            self.assertIsNone(w.problem())  # a short outage is not yet a problem
+            clock.now += 120
+            w.check()
+        self.assertRegex(w.problem(), r"^2 alert\(s\) not delivered for 4m: HTTP Error 503")
+
+
 class TestHttp(Base):
     def _server(self, token=None):
         self.watcher = Watcher(self.jobs, self.state, log=lambda m: None)
@@ -156,6 +223,15 @@ class TestHttp(Base):
         self.assertEqual(status["report"]["status"], FAILED)
         self.assertIn("exit 7", status["report"]["detail"])
         self.assertNotIn("not-declared", json.loads(pathlib.Path(self.state).read_text()))
+
+    def test_health_says_what_is_wrong(self):
+        base = self._server()
+        self.assertEqual(self._get(f"{base}/health"), (200, "ok"))
+        pathlib.Path(self.state).write_text('{"backup": {"last_seen": "yesterday"}}')
+        self.watcher.check()
+        status, body = self._get(f"{base}/health")
+        self.assertEqual(status, 503)
+        self.assertIn("checks are failing", body)
 
     def test_token_is_required_everywhere_but_health(self):
         base = self._server(token="s3cret")

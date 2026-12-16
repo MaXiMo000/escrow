@@ -116,7 +116,10 @@ escrow run nightly-backup --url https://escrow.example.net -- /usr/local/bin/bac
 Open `https://escrow.example.net/?token=...` in a browser for a status
 page: every job, worst first, refreshing itself once a minute. It runs no
 script and loads nothing from anywhere. `/status` returns the same as JSON,
-and `/health` (no token) is for your uptime check.
+and `/health` (no token) is for your uptime check: it answers `ok`, or `503`
+with what stops escrow alerting right now (the checks failing or stalled, or
+alerts the webhook has refused for longer than two checks). A watcher thread
+that dies is restarted.
 
 In a container, with the config mounted read-only and the state on a volume
 so a restart doesn't forget when each job last pinged:
@@ -160,7 +163,7 @@ change was detected.
 | `POST /ping/<job>` | ran and succeeded |
 | `POST /ping/<job>/fail?exit_code=N` | ran and failed |
 | `GET /status` | every job's status, as JSON |
-| `GET /health` | `ok` -- the one route that needs no token |
+| `GET /health` | `ok`, or `503` and what stops escrow alerting -- the one route that needs no token |
 
 Only jobs declared in `escrow.yaml` are accepted (anything else is a 404),
 so a stray ping can't grow the state. The token is required on every
