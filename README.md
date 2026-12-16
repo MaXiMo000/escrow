@@ -333,6 +333,7 @@ tests/          unittest files, each runnable on its own; CI runs them on Linux,
 action.yml      the GitHub Action
 examples/       a daily workflow that uses it
 Dockerfile      the escrow serve image
+site/           the project page, published to GitHub Pages
 ```
 
 Security reports: see [SECURITY.md](SECURITY.md). MIT licensed.
