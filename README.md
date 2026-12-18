@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/MaXiMo000/escrow/actions/workflows/ci.yml/badge.svg)](https://github.com/MaXiMo000/escrow/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/escrow-evidence)](https://pypi.org/project/escrow-evidence/)
+[![Project page](https://img.shields.io/badge/project%20page-maximo000.github.io%2Fescrow-blue)](https://maximo000.github.io/escrow/)
 
 **Finds the scheduled jobs that stopped running and told no one: GitHub
 Actions schedules (including the ones GitHub switched off), Kubernetes
