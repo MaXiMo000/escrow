@@ -22,7 +22,7 @@ classifiers = [
 # tzdata: IANA zone names for `timezone:` on Windows, which ships none.
 dependencies = ["PyYAML>=6.0", "tzdata; sys_platform == 'win32'"]
 
-urls.Homepage = "https://github.com/MaXiMo000/escrow"
+urls.Homepage = "https://maximo000.github.io/escrow/"
 urls.Source = "https://github.com/MaXiMo000/escrow"
 urls.Issues = "https://github.com/MaXiMo000/escrow/issues"
 urls.Changelog = "https://github.com/MaXiMo000/escrow/releases"
